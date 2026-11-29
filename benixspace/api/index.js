@@ -95348,6 +95348,7 @@ var WalletService = class {
         "ad_impression_credit",
         "referral_earning",
         "benixpay_settlement",
+        "merchant_settlement",
         "story_view_reward"
       ].includes(type);
       const newTotalEarnings = isEarningType ? Number(wallet.total_earnings || 0) + amount : Number(wallet.total_earnings || 0);
@@ -123884,6 +123885,7 @@ benixPayRouter.get("/api/v1/benixpay/checkout/:id", async (req, res) => {
         amount: Number(t.amount),
         customer_charged_amount: Number(t.customer_charged_amount),
         fee_amount: Number(t.fee_amount),
+        net_amount: Number(t.net_amount),
         currency: t.currency,
         customer_email: t.customer_email,
         customer_phone: t.customer_phone,
@@ -123975,19 +123977,29 @@ benixPayRouter.post("/api/v1/benixpay/checkout/:id/pay", rateLimiter(15, 6e4), a
       return res.status(500).json({ success: false, error: "Master payment gateway is currently unconfigured. Contact support." });
     }
     const customerCharged = Number(txn.customer_charged_amount || txn.amount);
-    const cleanPhone = (phone_number || txn.customer_phone || "").replace(/[^0-9]/g, "");
-    if (!cleanPhone || cleanPhone.length < 9) {
-      return res.status(400).json({ success: false, error: "A valid customer phone number is required for Mobile Money." });
+    const currency = String(txn.currency || "RWF").toUpperCase();
+    const chargeAmount = currency === "RWF" ? Math.round(customerCharged) : Math.round(customerCharged * 100) / 100;
+    let cleanPhone = (phone_number || txn.customer_phone || "").replace(/[^0-9]/g, "");
+    if (/^0\d{9}$/.test(cleanPhone)) cleanPhone = "250" + cleanPhone.slice(1);
+    else if (/^7\d{8}$/.test(cleanPhone)) cleanPhone = "250" + cleanPhone;
+    if (!/^250\d{9}$/.test(cleanPhone)) {
+      return res.status(400).json({
+        success: false,
+        error: "A valid Rwandan phone number (e.g. 078xxxxxxx or 25078xxxxxxx) is required for Mobile Money."
+      });
     }
+    const network = /airtel/i.test(String(payment_method)) ? "AIRTEL" : "MTN";
+    const appBase = (process.env.APP_URL || "https://www.benix.space").replace(/\/+$/, "");
     const postData = JSON.stringify({
       tx_ref: txn.id,
-      amount: customerCharged,
-      currency: txn.currency || "RWF",
+      amount: chargeAmount,
+      currency,
       email: txn.customer_email || "checkout@benix.space",
       phone_number: cleanPhone,
+      network,
       fullname: `Customer (${txn.business_name})`,
       order_id: txn.order_reference,
-      redirect_url: `https://benix.space/pay/${txn.id}`
+      redirect_url: `${appBase}/pay/${txn.id}`
     });
     const flwRes = await new Promise((resolve3, reject) => {
       const flwReq = https9.request(

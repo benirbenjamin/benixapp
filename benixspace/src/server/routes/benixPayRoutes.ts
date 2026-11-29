@@ -210,6 +210,7 @@ benixPayRouter.get('/api/v1/benixpay/checkout/:id', async (req: Request, res: Re
         amount: Number(t.amount),
         customer_charged_amount: Number(t.customer_charged_amount),
         fee_amount: Number(t.fee_amount),
+        net_amount: Number(t.net_amount),
         currency: t.currency,
         customer_email: t.customer_email,
         customer_phone: t.customer_phone,
@@ -323,22 +324,35 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
     }
 
     const customerCharged = Number(txn.customer_charged_amount || txn.amount);
-    const cleanPhone = (phone_number || txn.customer_phone || '').replace(/[^0-9]/g, '');
+    const currency = String(txn.currency || 'RWF').toUpperCase();
+    const chargeAmount = currency === 'RWF' ? Math.round(customerCharged) : Math.round(customerCharged * 100) / 100;
 
-    if (!cleanPhone || cleanPhone.length < 9) {
-      return res.status(400).json({ success: false, error: 'A valid customer phone number is required for Mobile Money.' });
+    // Normalize Rwandan mobile numbers to 250XXXXXXXXX (Flutterwave requirement)
+    let cleanPhone = (phone_number || txn.customer_phone || '').replace(/[^0-9]/g, '');
+    if (/^0\d{9}$/.test(cleanPhone)) cleanPhone = '250' + cleanPhone.slice(1);
+    else if (/^7\d{8}$/.test(cleanPhone)) cleanPhone = '250' + cleanPhone;
+
+    if (!/^250\d{9}$/.test(cleanPhone)) {
+      return res.status(400).json({
+        success: false,
+        error: 'A valid Rwandan phone number (e.g. 078xxxxxxx or 25078xxxxxxx) is required for Mobile Money.'
+      });
     }
+
+    const network = /airtel/i.test(String(payment_method)) ? 'AIRTEL' : 'MTN';
+    const appBase = (process.env.APP_URL || 'https://www.benix.space').replace(/\/+$/, '');
 
     // Call Flutterwave charge endpoint
     const postData = JSON.stringify({
       tx_ref: txn.id,
-      amount: customerCharged,
-      currency: txn.currency || 'RWF',
+      amount: chargeAmount,
+      currency,
       email: txn.customer_email || 'checkout@benix.space',
       phone_number: cleanPhone,
+      network,
       fullname: `Customer (${txn.business_name})`,
       order_id: txn.order_reference,
-      redirect_url: `https://benix.space/pay/${txn.id}`
+      redirect_url: `${appBase}/pay/${txn.id}`
     });
 
     const flwRes: any = await new Promise((resolve, reject) => {

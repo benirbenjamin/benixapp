@@ -121,6 +121,7 @@ export class WalletService {
         'ad_impression_credit',
         'referral_earning',
         'benixpay_settlement',
+        'merchant_settlement',
         'story_view_reward'
       ].includes(type);
 
