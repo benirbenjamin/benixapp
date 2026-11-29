@@ -75,7 +75,8 @@ export const getEffectiveCustomAd = (
       ctaText: ad.ctaText || 'Learn More'
     };
   }
-  return null;
+  // Never return null: fall back to the built-in sponsor inventory
+  return DEFAULT_SPONSOR_ADS[Math.floor(slotIndex) % DEFAULT_SPONSOR_ADS.length];
 };
 
 /**
@@ -101,7 +102,8 @@ export const getEffectiveVideoAd = (
       ctaText: ad.ctaText || 'Learn More'
     };
   }
-  return null;
+  const fallbackVideos = DEFAULT_SPONSOR_ADS.filter((a) => a.mediaType === 'video');
+  return fallbackVideos[Math.floor(slotIndex) % fallbackVideos.length] || DEFAULT_SPONSOR_ADS[0];
 };
 
 /**
@@ -126,5 +128,6 @@ export const getEffectiveBannerOnlyAd = (
       ctaText: ad.ctaText || 'Learn More'
     };
   }
-  return null;
+  // Never return null: fall back to the built-in banner inventory
+  return DEFAULT_BANNER_ONLY_ADS[Math.floor(slotIndex) % DEFAULT_BANNER_ONLY_ADS.length];
 };

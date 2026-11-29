@@ -171,7 +171,9 @@ export const HomePage: React.FC = () => {
     fetch('/api/stories')
       .then((r) => r.json())
       .then((d) => {
-        if (d?.stories && Array.isArray(d.stories)) setStories(d.stories);
+        if (d?.stories && Array.isArray(d.stories)) {
+          setStories(d.stories.filter((s: any) => s && s.mediaUrl));
+        }
       })
       .catch(() => {});
 
