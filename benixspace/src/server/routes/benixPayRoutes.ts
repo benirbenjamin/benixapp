@@ -280,6 +280,40 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/simulate', rateLimiter(20, 60
 });
 
 /**
+ * Small helper for Flutterwave REST calls (GET/POST)
+ */
+function flutterwaveRequest(method: 'GET' | 'POST', pathName: string, secret: string, body?: any): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const payload = body ? JSON.stringify(body) : '';
+    const req = https.request(
+      {
+        hostname: 'api.flutterwave.com',
+        path: pathName,
+        method,
+        headers: {
+          Authorization: `Bearer ${secret}`,
+          ...(body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {})
+        }
+      },
+      (resp) => {
+        let data = '';
+        resp.on('data', (c) => (data += c));
+        resp.on('end', () => {
+          try {
+            resolve(JSON.parse(data));
+          } catch {
+            resolve({ status: 'error', message: data });
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+/**
  * POST /api/v1/benixpay/checkout/:id/pay
  * Live Payment Initiation via Flutterwave Master Aggregation
  */
@@ -315,12 +349,25 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
       });
     }
 
-    // Live Mode: Fetch master Flutterwave secret key
+    // Live Mode: resolve the Flutterwave secret key (never use a test key in live mode)
     const flwSetting = await query("SELECT secret_key FROM payment_settings WHERE id = 'flutterwave' LIMIT 1").catch(() => ({ rowCount: 0, rows: [] }));
-    const flwSecret = flwSetting.rows[0]?.secret_key || process.env.FLUTTERWAVE_SECRET_KEY;
+    const envLiveKey = (process.env.FLUTTERWAVE_SECRET_KEY || '').trim();
+    const isTestKey = (k: string) => /FLWSECK_TEST/i.test(k);
+    let flwSecret = String(flwSetting.rows[0]?.secret_key || '').trim();
+    if (!flwSecret) flwSecret = envLiveKey;
+    if (txn.mode === 'live' && isTestKey(flwSecret) && envLiveKey && !isTestKey(envLiveKey)) {
+      flwSecret = envLiveKey;
+    }
 
     if (!flwSecret) {
       return res.status(500).json({ success: false, error: 'Master payment gateway is currently unconfigured. Contact support.' });
+    }
+    if (txn.mode === 'live' && isTestKey(flwSecret)) {
+      return res.status(400).json({
+        success: false,
+        code: 'FLW_TEST_KEY_IN_LIVE_MODE',
+        error: 'Live mode is using a Flutterwave TEST secret key, so no real Mobile Money prompt can be sent. Set the live secret key in Admin → Flutterwave Gateway.'
+      });
     }
 
     const customerCharged = Number(txn.customer_charged_amount || txn.amount);
@@ -342,8 +389,8 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
     const network = /airtel/i.test(String(payment_method)) ? 'AIRTEL' : 'MTN';
     const appBase = (process.env.APP_URL || 'https://www.benix.space').replace(/\/+$/, '');
 
-    // Call Flutterwave charge endpoint
-    const postData = JSON.stringify({
+    // 1. Initiate the charge
+    const flwRes: any = await flutterwaveRequest('POST', '/v3/charges?type=mobile_money_rwanda', flwSecret, {
       tx_ref: txn.id,
       amount: chargeAmount,
       currency,
@@ -355,48 +402,64 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
       redirect_url: `${appBase}/pay/${txn.id}`
     });
 
-    const flwRes: any = await new Promise((resolve, reject) => {
-      const flwReq = https.request(
-        {
-          hostname: 'api.flutterwave.com',
-          path: '/v3/charges?type=mobile_money_rwanda',
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${flwSecret}`,
-            'Content-Type': 'application/json',
-            'Content-Length': Buffer.byteLength(postData)
-          }
-        },
-        (resp) => {
-          let data = '';
-          resp.on('data', (c) => (data += c));
-          resp.on('end', () => {
-            try {
-              resolve(JSON.parse(data));
-            } catch {
-              resolve({ status: 'error', message: data });
-            }
-          });
-        }
-      );
-      flwReq.on('error', reject);
-      flwReq.write(postData);
-      flwReq.end();
-    });
-
-    if (flwRes?.status === 'success') {
-      return res.json({
-        success: true,
-        status: 'pending',
-        message: 'Payment prompt sent to customer phone. Please authorize with your MoMo PIN.',
-        flutterwave: flwRes
-      });
-    } else {
+    if (flwRes?.status !== 'success') {
       return res.status(400).json({
         success: false,
-        error: flwRes?.message || 'Failed to initiate Mobile Money charge with network provider.'
+        error: flwRes?.message || 'Failed to initiate Mobile Money charge with network provider.',
+        flutterwave: flwRes
       });
     }
+
+    // 2. Verify the charge actually exists before claiming a prompt was sent
+    let verified: any = null;
+    try {
+      verified = await flutterwaveRequest(
+        'GET',
+        `/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(txn.id)}`,
+        flwSecret
+      );
+    } catch (verifyErr: any) {
+      console.warn('[BenixPay] Flutterwave verify failed:', verifyErr?.message);
+    }
+
+    const flwData = flwRes.data || {};
+    const verifiedData = verified?.data || null;
+    const providerRef = flwData.flw_ref || flwData.id || verifiedData?.flw_ref || verifiedData?.id || null;
+
+    if (!providerRef && !verifiedData) {
+      return res.status(400).json({
+        success: false,
+        code: 'FLW_CHARGE_NOT_CONFIRMED',
+        error: 'Flutterwave did not confirm the charge, so no payment prompt was sent. Please check the gateway credentials/mode and try again.',
+        flutterwave: flwRes
+      });
+    }
+
+    // 3. Persist the provider reference and return any authorization redirect
+    if (providerRef) {
+      await query(
+        'UPDATE benixpay_transactions SET flw_ref = $1, payment_method = $2, updated_at = NOW() WHERE id = $3 AND status = $4',
+        [String(providerRef), String(payment_method), txn.id, 'pending']
+      ).catch(() => {});
+    }
+
+    const authorizationRedirect =
+      flwRes?.meta?.authorization?.redirect ||
+      flwData?.link ||
+      flwData?.redirect_url ||
+      flwRes?.meta?.redirect ||
+      verifiedData?.meta?.authorization?.redirect ||
+      null;
+
+    return res.json({
+      success: true,
+      status: 'pending',
+      message: authorizationRedirect
+        ? 'Complete the payment authorization on the Flutterwave page.'
+        : 'Payment prompt sent to customer phone. Please authorize with your MoMo PIN.',
+      redirect: authorizationRedirect,
+      flutterwave_status: flwData?.status || verifiedData?.status || null
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
   }

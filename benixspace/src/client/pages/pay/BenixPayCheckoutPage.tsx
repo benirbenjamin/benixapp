@@ -139,6 +139,11 @@ export const BenixPayCheckoutPage: React.FC = () => {
       const data = await res.json();
 
       if (data.success) {
+        if (data.redirect) {
+          setPayMessage('Redirecting to Flutterwave to authorize the payment...');
+          window.location.href = data.redirect;
+          return;
+        }
         setPayMessage(data.message || 'Payment prompt sent to your phone. Approve on your handset.');
         // Poll status every 3 seconds
         const pollInterval = setInterval(async () => {

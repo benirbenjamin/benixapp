@@ -7844,10 +7844,44 @@ app.post('/api/admin/settings/flutterwave', authenticateToken, requireAdminRole,
 app.post('/api/admin/settings/flutterwave/test', authenticateToken, requireAdminRole, async (req, res) => {
   try {
     const flw = await getFlutterwaveConfig();
+    const secret = (flw.secretKey || '').trim();
     const pk = flw.publicKey || process.env.FLUTTERWAVE_PUBLIC_KEY || '';
+
+    if (!secret) {
+      return res.json({ success: false, message: 'No Flutterwave secret key configured.' });
+    }
+
+    const keyMode = /FLWSECK_TEST/i.test(secret) ? 'TEST' : 'LIVE';
+    let reachable = false;
+    let gatewayMessage = '';
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      const response = await fetch('https://api.flutterwave.com/v3/balances/RWF', {
+        headers: { Authorization: `Bearer ${secret}` },
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      const body: any = await response.json().catch(() => ({}));
+      reachable = response.ok && body?.status === 'success';
+      gatewayMessage = body?.message || `HTTP ${response.status}`;
+    } catch (e: any) {
+      gatewayMessage = e?.message || 'Network error';
+    }
+
+    if (flw.isLive && keyMode === 'TEST') {
+      return res.json({
+        success: false,
+        message: `Live mode is selected but the configured key is a Flutterwave TEST key. Live Mobile Money will not send real prompts. Update the LIVE secret key. Key: ${pk ? pk.slice(0, 15) + '...' : 'Not configured'}`
+      });
+    }
+
     return res.json({
-      success: true,
-      message: `Flutterwave gateway credentials verified. Public Key: ${pk ? pk.slice(0, 15) + '...' : 'Not configured'} (Status: ${flw.enabled ? 'Enabled' : 'Paused'}, Mode: ${flw.isLive ? 'Live Production' : 'Sandbox'})`
+      success: reachable,
+      message: reachable
+        ? `Flutterwave gateway reachable. Public Key: ${pk ? pk.slice(0, 15) + '...' : 'Not configured'} (Mode: ${flw.isLive ? 'Live Production' : 'Sandbox'}, Key: ${keyMode})`
+        : `Flutterwave key check failed (${keyMode}): ${gatewayMessage}`
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, message: err.message });
