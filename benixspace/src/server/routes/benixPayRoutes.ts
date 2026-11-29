@@ -410,7 +410,28 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
       });
     }
 
-    // 2. Verify the charge actually exists before claiming a prompt was sent
+    const flwData = flwRes.data || {};
+
+    // Flutterwave often requires a CAPTCHA/verification redirect BEFORE creating the charge.
+    // Return that redirect immediately; no transaction exists yet to verify.
+    const authorizationRedirect =
+      flwRes?.meta?.authorization?.redirect ||
+      flwData?.link ||
+      flwData?.redirect_url ||
+      flwRes?.meta?.redirect ||
+      null;
+
+    if (authorizationRedirect) {
+      return res.json({
+        success: true,
+        status: 'pending',
+        message: 'Complete the Flutterwave verification to receive the Mobile Money prompt.',
+        redirect: authorizationRedirect,
+        flutterwave_status: flwData?.status || null
+      });
+    }
+
+    // 2. No redirect: verify the charge actually exists before claiming a prompt was sent
     let verified: any = null;
     try {
       verified = await flutterwaveRequest(
@@ -422,7 +443,6 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
       console.warn('[BenixPay] Flutterwave verify failed:', verifyErr?.message);
     }
 
-    const flwData = flwRes.data || {};
     const verifiedData = verified?.data || null;
     const providerRef = flwData.flw_ref || flwData.id || verifiedData?.flw_ref || verifiedData?.id || null;
 
@@ -435,7 +455,7 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
       });
     }
 
-    // 3. Persist the provider reference and return any authorization redirect
+    // 3. Persist the provider reference
     if (providerRef) {
       await query(
         'UPDATE benixpay_transactions SET flw_ref = $1, payment_method = $2, updated_at = NOW() WHERE id = $3 AND status = $4',
@@ -443,21 +463,10 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
       ).catch(() => {});
     }
 
-    const authorizationRedirect =
-      flwRes?.meta?.authorization?.redirect ||
-      flwData?.link ||
-      flwData?.redirect_url ||
-      flwRes?.meta?.redirect ||
-      verifiedData?.meta?.authorization?.redirect ||
-      null;
-
     return res.json({
       success: true,
       status: 'pending',
-      message: authorizationRedirect
-        ? 'Complete the payment authorization on the Flutterwave page.'
-        : 'Payment prompt sent to customer phone. Please authorize with your MoMo PIN.',
-      redirect: authorizationRedirect,
+      message: 'Payment prompt sent to customer phone. Please authorize with your MoMo PIN.',
       flutterwave_status: flwData?.status || verifiedData?.status || null
     });
   } catch (err: any) {

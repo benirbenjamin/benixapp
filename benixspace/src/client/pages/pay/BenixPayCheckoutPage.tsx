@@ -92,6 +92,21 @@ export const BenixPayCheckoutPage: React.FC = () => {
     }
   }, [redirectCountdown, checkout]);
 
+  // Poll while the transaction is pending (also covers returning from Flutterwave verification)
+  useEffect(() => {
+    if (!txnId || !checkout || checkout.status !== 'pending') return;
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/v1/benixpay/checkout/${txnId}`);
+        const data = await res.json();
+        if (data?.success && data.checkout && data.checkout.status !== 'pending') {
+          setCheckout(data.checkout);
+        }
+      } catch {}
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [txnId, checkout?.status]);
+
   const handleSimulate = async (outcome: 'successful' | 'failed' | 'cancelled', reason?: string) => {
     if (!txnId) return;
     setSimulating(true);
@@ -145,17 +160,6 @@ export const BenixPayCheckoutPage: React.FC = () => {
           return;
         }
         setPayMessage(data.message || 'Payment prompt sent to your phone. Approve on your handset.');
-        // Poll status every 3 seconds
-        const pollInterval = setInterval(async () => {
-          const checkRes = await fetch(`/api/v1/benixpay/checkout/${txnId}`);
-          const checkData = await checkRes.json();
-          if (checkData.success && checkData.checkout) {
-            if (checkData.checkout.status !== 'pending') {
-              clearInterval(pollInterval);
-              setCheckout(checkData.checkout);
-            }
-          }
-        }, 3000);
       } else {
         setPayError(data.error || 'Payment initiation failed.');
       }

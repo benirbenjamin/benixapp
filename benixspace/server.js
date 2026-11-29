@@ -124061,6 +124061,17 @@ benixPayRouter.post("/api/v1/benixpay/checkout/:id/pay", rateLimiter(15, 6e4), a
         flutterwave: flwRes
       });
     }
+    const flwData = flwRes.data || {};
+    const authorizationRedirect = flwRes?.meta?.authorization?.redirect || flwData?.link || flwData?.redirect_url || flwRes?.meta?.redirect || null;
+    if (authorizationRedirect) {
+      return res.json({
+        success: true,
+        status: "pending",
+        message: "Complete the Flutterwave verification to receive the Mobile Money prompt.",
+        redirect: authorizationRedirect,
+        flutterwave_status: flwData?.status || null
+      });
+    }
     let verified = null;
     try {
       verified = await flutterwaveRequest(
@@ -124071,7 +124082,6 @@ benixPayRouter.post("/api/v1/benixpay/checkout/:id/pay", rateLimiter(15, 6e4), a
     } catch (verifyErr) {
       console.warn("[BenixPay] Flutterwave verify failed:", verifyErr?.message);
     }
-    const flwData = flwRes.data || {};
     const verifiedData = verified?.data || null;
     const providerRef = flwData.flw_ref || flwData.id || verifiedData?.flw_ref || verifiedData?.id || null;
     if (!providerRef && !verifiedData) {
@@ -124089,12 +124099,10 @@ benixPayRouter.post("/api/v1/benixpay/checkout/:id/pay", rateLimiter(15, 6e4), a
       ).catch(() => {
       });
     }
-    const authorizationRedirect = flwRes?.meta?.authorization?.redirect || flwData?.link || flwData?.redirect_url || flwRes?.meta?.redirect || verifiedData?.meta?.authorization?.redirect || null;
     return res.json({
       success: true,
       status: "pending",
-      message: authorizationRedirect ? "Complete the payment authorization on the Flutterwave page." : "Payment prompt sent to customer phone. Please authorize with your MoMo PIN.",
-      redirect: authorizationRedirect,
+      message: "Payment prompt sent to customer phone. Please authorize with your MoMo PIN.",
       flutterwave_status: flwData?.status || verifiedData?.status || null
     });
   } catch (err) {
