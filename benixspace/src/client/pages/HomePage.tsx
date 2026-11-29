@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { Variants } from 'framer-motion';
 import { useAuth } from '../context/AuthContext';
@@ -11,7 +11,7 @@ import {
   type Station,
   type VideoItem
 } from '../services/mediaService';
-import { fetchArticles } from '../services/api';
+import { fetchArticles, getAuthToken } from '../services/api';
 import { type Article } from '../types';
 import { AppAccessWizardModal } from '../components/modals/AppAccessWizardModal';
 import { WalletModal } from '../components/modals/WalletModal';
@@ -107,6 +107,7 @@ const LazyViewport: React.FC<{ children: React.ReactNode; minHeight?: string }> 
 
 export const HomePage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user, wallet, hasAppProfile } = useAuth();
   const { playStation, playTvChannel, currentStation, isPlaying } = usePlayer();
   const { isExpanded } = useSidebar();
@@ -127,10 +128,12 @@ export const HomePage: React.FC = () => {
   const storyVideoRef = useRef<HTMLVideoElement | null>(null);
   const [customAds, setCustomAds] = useState<any[]>([]);
   const [showCreateMediaModal, setShowCreateMediaModal] = useState<boolean>(false);
+  const [storyReply, setStoryReply] = useState<string>('');
+  const [sendingReply, setSendingReply] = useState<boolean>(false);
 
-  // 6-Second Non-Skippable Story Interstitial Ad Sequencer (3 Google : 1 Custom)
+  // 6-Second Non-Skippable Story Interstitial Ad Sequencer (random every 3–6 stories)
   const [viewedStoriesCount, setViewedStoriesCount] = useState<number>(0);
-  const [nextStoryAdThreshold, setNextStoryAdThreshold] = useState<number>(() => Math.floor(Math.random() * 6) + 5);
+  const [nextStoryAdThreshold, setNextStoryAdThreshold] = useState<number>(() => Math.floor(Math.random() * 4) + 3);
   const [storyAdIndex, setStoryAdIndex] = useState<number>(0);
   const [showStoryInterstitialAd, setShowStoryInterstitialAd] = useState<boolean>(false);
   const [storyInterstitialCountdown, setStoryInterstitialCountdown] = useState<number>(10);
@@ -197,6 +200,19 @@ export const HomePage: React.FC = () => {
       })
       .catch(() => {});
   }, [loadStoriesAndVideos]);
+
+  // Open a specific story when navigated from Posts (?storyId=...)
+  useEffect(() => {
+    const storyId = searchParams.get('storyId');
+    if (!storyId || stories.length === 0) return;
+    const idx = stories.findIndex((s: any) => s.id === storyId);
+    if (idx >= 0) {
+      setActiveStoryIndex(idx);
+      const next = new URLSearchParams(searchParams);
+      next.delete('storyId');
+      setSearchParams(next, { replace: true });
+    }
+  }, [stories, searchParams, setSearchParams]);
 
   // Protected feature click handler
   const handleProtectedAccess = (appKey: string, targetRoute: string) => {
@@ -309,30 +325,43 @@ export const HomePage: React.FC = () => {
     setViewedStoriesCount((prev) => {
       const nextCount = prev + 1;
       if (nextCount >= nextStoryAdThreshold) {
-        const isCustom = storyAdIndex % 4 === 3;
-        if (isCustom && customAds.length > 0) {
-          const chosen = customAds[Math.floor(Math.random() * customAds.length)];
+        // Prefer a video ad, then Google AdSense, then any custom ad
+        const videoAd = customAds.find((a: any) => a.mediaType === 'video');
+        const currentStoryForAd: any = activeStoryIndex !== null ? stories[activeStoryIndex] : null;
+        const storyIdForAd = currentStoryForAd?.id;
+        const creatorIdForAd = currentStoryForAd?.authorId || currentStoryForAd?.user_id;
+        if (videoAd) {
           setStoryInterstitialType('custom');
-          setActiveStoryCustomAd(chosen);
+          setActiveStoryCustomAd(videoAd);
           fetch('/api/ads/track-impression', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ adId: chosen.id })
+            body: JSON.stringify({ adId: videoAd.id })
+          }).catch(() => {});
+          fetch('/api/ads/record-reward', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ storyId: storyIdForAd, creatorId: creatorIdForAd, type: 'view', adType: 'custom', mediaType: 'story' })
           }).catch(() => {});
         } else {
           setStoryInterstitialType('google');
           setActiveStoryCustomAd(null);
+          fetch('/api/ads/record-reward', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ storyId: storyIdForAd, creatorId: creatorIdForAd, type: 'view', adType: 'google', mediaType: 'story' })
+          }).catch(() => {});
         }
         setShowStoryInterstitialAd(true);
         setIsStoryPaused(true);
         setStoryInterstitialCountdown(10);
-        setNextStoryAdThreshold(Math.floor(Math.random() * 6) + 5);
+        setNextStoryAdThreshold(Math.floor(Math.random() * 4) + 3);
         setStoryAdIndex((i) => i + 1);
         return 0;
       }
       return nextCount;
     });
-  }, [nextStoryAdThreshold, storyAdIndex, customAds]);
+  }, [nextStoryAdThreshold, storyAdIndex, customAds, stories, activeStoryIndex]);
 
   const handleNextStory = useCallback(() => {
     setStoryProgress(0);
@@ -392,9 +421,13 @@ export const HomePage: React.FC = () => {
     const isCustomSlot = (activeStoryIndex !== null && (activeStoryIndex % 4 === 3)) && customAds.length > 0;
     const currentCustomAd = isCustomSlot ? customAds[Math.floor(activeStoryIndex / 4) % customAds.length] : null;
 
-    // Increment story view count
+    // Increment story view count (with auth so the author can be paid for unique views)
     if (currentStory.id) {
-      fetch(`/api/stories/${currentStory.id}/view`, { method: 'POST' }).catch(() => {});
+      const viewToken = getAuthToken();
+      fetch(`/api/stories/${currentStory.id}/view`, {
+        method: 'POST',
+        headers: viewToken ? { Authorization: `Bearer ${viewToken}` } : {}
+      }).catch(() => {});
     }
 
     if (currentCustomAd) {
@@ -584,7 +617,100 @@ export const HomePage: React.FC = () => {
       <div className="max-w-[1720px] mx-auto px-4 sm:px-6 lg:px-8 pt-4 space-y-10">
 
         {/* ========================================================
-            ADVERTISEMENT / LEADS CTA (Replaces Stories)
+            STORIES BAR (WhatsApp-style — 24h ephemeral, opens full viewer)
+           ======================================================== */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="w-6 h-6 rounded-lg bg-rose-600 flex items-center justify-center text-white shadow-md">
+                <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+              </div>
+              <h2 className="text-lg sm:text-xl font-black text-white">Stories</h2>
+              <span className="text-[10px] font-bold text-slate-400 bg-slate-800/80 px-2 py-0.5 rounded-full border border-slate-700">24h</span>
+            </div>
+            <button
+              onClick={() => {
+                if (!user) setWizardTargetKey('tv');
+                else setShowCreateMediaModal(true);
+              }}
+              className="text-xs font-bold text-blue-400 hover:text-blue-300 flex items-center gap-1"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Story</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-3 overflow-x-auto pb-2 pt-1 scrollbar-none">
+            <button
+              onClick={() => {
+                if (!user) setWizardTargetKey('tv');
+                else setShowCreateMediaModal(true);
+              }}
+              className="w-28 sm:w-32 h-44 sm:h-52 rounded-2xl border-2 border-dashed border-blue-500/60 hover:border-blue-400 bg-blue-600/10 flex flex-col items-center justify-center gap-2 shrink-0 group transition-all"
+            >
+              <div className="w-11 h-11 rounded-full bg-blue-600/20 text-blue-400 group-hover:scale-110 flex items-center justify-center transition-transform">
+                <Plus className="w-5 h-5" />
+              </div>
+              <span className="text-xs font-bold text-slate-200 group-hover:text-white">Add Story</span>
+            </button>
+
+            {stories.map((story, idx) => {
+              const isVideo =
+                story.mediaType === 'video' ||
+                story.mediaUrl?.startsWith('data:video') ||
+                /\.(mp4|webm|mov|ogg)(\?.*)?$/i.test(story.mediaUrl || '');
+
+              return (
+                <div
+                  key={story.id || idx}
+                  onClick={() => setActiveStoryIndex(idx)}
+                  className="w-28 sm:w-32 h-44 sm:h-52 rounded-2xl bg-slate-900 border border-slate-800 hover:border-rose-500/60 overflow-hidden relative cursor-pointer shrink-0 group transition-all shadow-lg"
+                >
+                  {isVideo ? (
+                    <video
+                      src={story.mediaUrl}
+                      muted
+                      playsInline
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 pointer-events-none"
+                    />
+                  ) : (
+                    <img
+                      src={story.mediaUrl || story.authorAvatar}
+                      alt={story.authorName}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent flex flex-col justify-between p-2.5">
+                    <div className="w-7 h-7 rounded-full border-2 border-rose-500 overflow-hidden bg-slate-800">
+                      <img
+                        src={story.authorAvatar || story.mediaUrl}
+                        alt={story.authorName}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div>
+                      <h4 className="text-[11px] font-bold text-white line-clamp-2 leading-tight">
+                        {story.caption || story.authorName}
+                      </h4>
+                      <span className="text-[10px] text-slate-400 mt-0.5 block truncate">
+                        {story.authorName}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
+            {stories.length === 0 && (
+              <div className="flex items-center gap-3 text-xs text-slate-400 px-3 py-6">
+                <span>No active stories yet. Tap “Add Story” to post yours.</span>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* ========================================================
+            ADVERTISEMENT / LEADS CTA
            ======================================================== */}
         <section className="rounded-2xl p-5 sm:p-6 bg-gradient-to-r from-amber-950/60 via-orange-950/40 to-[#0F141F] border border-amber-500/30 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 text-center sm:text-left">
@@ -1526,6 +1652,36 @@ export const HomePage: React.FC = () => {
           }
         };
 
+        const handleReplySubmit = async (e: React.FormEvent) => {
+          e.preventDefault();
+          if (!storyReply.trim()) return;
+          if (!user) {
+            setWizardTargetKey('tv');
+            return;
+          }
+          const recipientId = (currentStory as any).authorId || (currentStory as any).user_id;
+          if (!recipientId) return;
+          setSendingReply(true);
+          try {
+            const token = getAuthToken();
+            const res = await fetch('/api/chat/send-message', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(token ? { Authorization: `Bearer ${token}` } : {})
+              },
+              body: JSON.stringify({
+                recipientId,
+                message: `Replied to your story: "${storyReply.trim()}"`
+              })
+            });
+            if (res.ok) setStoryReply('');
+          } catch {}
+          finally {
+            setSendingReply(false);
+          }
+        };
+
         return (
           <div className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 select-none overflow-hidden">
             <div className="relative max-w-md w-full h-[94dvh] sm:h-[88vh] max-h-[96dvh] rounded-3xl overflow-hidden bg-black border border-slate-800 shadow-2xl flex flex-col justify-between">
@@ -1574,6 +1730,17 @@ export const HomePage: React.FC = () => {
                               method: 'POST',
                               headers: { 'Content-Type': 'application/json' },
                               body: JSON.stringify({ adId: activeStoryCustomAd.id })
+                            }).catch(() => {});
+                            fetch('/api/ads/record-reward', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({
+                                storyId: currentStory.id,
+                                creatorId: (currentStory as any).authorId || (currentStory as any).user_id,
+                                type: 'click',
+                                adType: 'custom',
+                                mediaType: 'story'
+                              })
                             }).catch(() => {});
                             if (activeStoryCustomAd.targetUrl) {
                               window.open(activeStoryCustomAd.targetUrl, '_blank');
@@ -1743,6 +1910,28 @@ export const HomePage: React.FC = () => {
                 </div>
               )}
 
+              {/* Reply to story (sends a chat message to the author) */}
+              <form
+                onSubmit={handleReplySubmit}
+                onClick={(e) => e.stopPropagation()}
+                className="w-full px-3 py-2 bg-black/90 border-t border-slate-800 flex items-center gap-2 shrink-0 z-40"
+              >
+                <input
+                  type="text"
+                  value={storyReply}
+                  onChange={(e) => setStoryReply(e.target.value)}
+                  placeholder={`Message ${currentStory.authorName || 'creator'}…`}
+                  className="flex-1 px-3 py-2 rounded-full bg-slate-900 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                />
+                <button
+                  type="submit"
+                  disabled={!storyReply.trim() || sendingReply}
+                  className="px-4 py-2 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black disabled:opacity-50 transition"
+                >
+                  {sendingReply ? '...' : 'Send'}
+                </button>
+              </form>
+
               {/* Story Ad Banner: Strictly 3 Google Ads : 1 Custom Ad Rotation with Auto-Fallback */}
               <div
                 className="w-full bg-[#0F1420]/95 border-t border-slate-800 p-2 z-40 backdrop-blur-md select-none shrink-0"
@@ -1858,6 +2047,7 @@ export const HomePage: React.FC = () => {
       {showCreateMediaModal && (
         <CreateMediaModal
           isOpen={showCreateMediaModal}
+          initialTab="story"
           onClose={() => setShowCreateMediaModal(false)}
           onSuccess={() => {
             setShowCreateMediaModal(false);

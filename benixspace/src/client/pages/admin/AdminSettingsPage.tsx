@@ -55,7 +55,8 @@ export const AdminSettingsPage: React.FC = () => {
     google_ad_view_payout: 0.02, // 2 RWF for Google Ad view (monetized channel)
     google_ad_click_payout: 0.04, // 4 RWF for Google Ad click
     custom_ad_view_payout: 0.1, // 10 RWF for Custom Ad view
-    custom_ad_click_payout: 0.4 // 18 RWF for Custom Ad click
+    custom_ad_click_payout: 0.4, // 18 RWF for Custom Ad click
+    story_view_payout: 0.02 // 2 RWF for a unique story view
   });
 
   // 4. Multi-Google Drive Cloud Storage Accounts & Quota Tracking
@@ -1306,6 +1307,22 @@ export const AdminSettingsPage: React.FC = () => {
                       <span className="absolute right-3 top-2 text-xs text-slate-500 font-bold">RWF</span>
                     </div>
                     <span className="text-[10px] text-slate-400 mt-1 block">Supports decimals: e.g. 0.20 or 0.02 RWF</span>
+                  </div>
+
+                  <div className="p-3 rounded-2xl bg-slate-900/80 border border-slate-800">
+                    <label className="text-slate-300 block mb-1 font-bold">Story View Reward</label>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.0001"
+                        value={adsense.story_view_payout}
+                        onChange={(e) => setAdsense({ ...adsense, story_view_payout: e.target.value === '' ? 0 : (parseFloat(e.target.value) || 0) })}
+                        className="w-full px-3 py-2 rounded-xl bg-[#1A2234] border border-slate-700 text-rose-400 font-black text-sm"
+                      />
+                      <span className="absolute right-3 top-2 text-xs text-slate-500 font-bold">RWF</span>
+                    </div>
+                    <span className="text-[10px] text-slate-400 mt-1 block">Paid once per unique story view</span>
                   </div>
                 </div>
               </div>

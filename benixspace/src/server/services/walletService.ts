@@ -120,7 +120,8 @@ export class WalletService {
         'ad_revenue',
         'ad_impression_credit',
         'referral_earning',
-        'benixpay_settlement'
+        'benixpay_settlement',
+        'story_view_reward'
       ].includes(type);
 
       const newTotalEarnings = isEarningType

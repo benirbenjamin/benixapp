@@ -2019,6 +2019,7 @@ export const VideosPage: React.FC<{ initialTab?: 'videos' | 'shorts' }> = ({ ini
       {showCreateMediaModal && (
         <CreateMediaModal
           isOpen={showCreateMediaModal}
+          initialTab="video"
           onClose={() => setShowCreateMediaModal(false)}
           onSuccess={() => {
             setShowCreateMediaModal(false);

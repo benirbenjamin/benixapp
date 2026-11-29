@@ -715,8 +715,14 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
               <div
                 key={item.id}
                 onClick={() => {
-                  if (item.isBoosted) navigate(`/videos/${item.id}`);
-                  else { setActiveIndex(idx); setIsVerticalModalOpen(true); }
+                  if (item.source === 'story') {
+                    navigate(`/?storyId=${encodeURIComponent(item.id)}`);
+                  } else if (item.isBoosted) {
+                    navigate(`/videos/${item.id}`);
+                  } else {
+                    setActiveIndex(idx);
+                    setIsVerticalModalOpen(true);
+                  }
                 }}
                 className="w-40 sm:w-48 h-64 sm:h-76 shrink-0 rounded-2xl overflow-hidden relative group cursor-pointer border border-slate-800 hover:border-amber-500/60 shadow-lg hover:shadow-amber-500/25 transition-all duration-200 transform hover:scale-[1.02] snap-start bg-slate-900"
               >

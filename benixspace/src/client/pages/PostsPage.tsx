@@ -1,18 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { SeoHead } from '../components/common/SeoHead';
 import { useAuth } from '../context/AuthContext';
 import { showToast } from '../utils/toast';
-import { Share2, Zap, X, Copy, Check, ExternalLink } from 'lucide-react';
+import { Share2, Zap, X, Copy, Check, ExternalLink, Play } from 'lucide-react';
 
 interface PostItem {
   id: string;
   title: string;
   thumbnailUrl?: string;
   authorName?: string;
+  authorAvatar?: string;
   views?: number;
   isBoosted?: boolean;
   mediaUrl?: string;
+  mediaType?: string;
+  source?: string;
 }
 
 interface ShareTarget {
@@ -22,6 +25,7 @@ interface ShareTarget {
 }
 
 export const PostsPage: React.FC = () => {
+  const navigate = useNavigate();
   const { user, token } = useAuth();
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [ads, setAds] = useState<any[]>([]);
@@ -41,7 +45,7 @@ export const PostsPage: React.FC = () => {
     ])
       .then(([feedRes, adsRes]) => {
         const videos = (feedRes?.shorts || []).filter(
-          (s: any) => s.source === 'video'
+          (s: any) => s.source === 'video' || s.source === 'story'
         );
         setPosts(videos);
         setAds(adsRes?.ads || []);
@@ -135,7 +139,7 @@ export const PostsPage: React.FC = () => {
             </div>
             <div>
               <h1 className="text-xl sm:text-2xl font-black text-white">Posts</h1>
-              <p className="text-xs text-slate-400">Boosted videos & sponsored posts — share to earn rewards</p>
+              <p className="text-xs text-slate-400">Stories, boosted videos & sponsored posts — tap to view, share to earn</p>
             </div>
           </div>
 
@@ -195,41 +199,74 @@ export const PostsPage: React.FC = () => {
                 </div>
               ))}
 
-              {/* Boosted video posts */}
-              {posts.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-2xl overflow-hidden relative border border-slate-800 hover:border-amber-500/40 bg-slate-900 flex flex-col shadow-lg transition"
-                >
-                  <Link to={`/videos/${item.id}`} className="block">
-                    <img
-                      src={item.thumbnailUrl || '/logo.png'}
-                      alt={item.title}
-                      className="w-full aspect-[9/14] object-cover"
-                      loading="lazy"
-                    />
-                  </Link>
-                  <div className="absolute top-2 left-2">
-                    <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                      Boosted
-                    </span>
-                  </div>
-                  <div className="p-2.5 space-y-1.5 bg-[#0F141F]">
-                    <p className="text-xs font-bold text-white line-clamp-2">{item.title}</p>
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[10px] text-slate-400 truncate">{item.authorName}</span>
-                      <button
-                        onClick={() => openShare('video', item)}
-                        className="px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold flex items-center gap-1 shrink-0"
-                        title="Share & Earn"
-                      >
-                        <Share2 className="w-3 h-3" />
-                        <span>Share &amp; Earn</span>
-                      </button>
+              {/* Stories & boosted video posts */}
+              {posts.map((item) => {
+                const isStory = item.source === 'story';
+                return (
+                  <div
+                    key={item.id}
+                    onClick={() => {
+                      if (isStory) navigate(`/?storyId=${encodeURIComponent(item.id)}`);
+                      else navigate(`/videos/${item.id}`);
+                    }}
+                    className={`rounded-2xl overflow-hidden relative bg-slate-900 flex flex-col shadow-lg transition cursor-pointer border ${
+                      isStory ? 'border-rose-500/40 hover:border-rose-400' : 'border-slate-800 hover:border-amber-500/40'
+                    }`}
+                  >
+                    <div className="relative aspect-[9/14] overflow-hidden">
+                      {isStory && item.mediaType === 'video' ? (
+                        <video src={item.mediaUrl} muted playsInline preload="metadata" className="w-full h-full object-cover" />
+                      ) : (
+                        <img
+                          src={item.thumbnailUrl || item.mediaUrl || '/logo.png'}
+                          alt={item.title}
+                          className="w-full h-full object-cover"
+                          loading="lazy"
+                        />
+                      )}
+                      <div className="absolute top-2 left-2">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${
+                            isStory
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                          }`}
+                        >
+                          {isStory ? 'Story · 24h' : 'Boosted'}
+                        </span>
+                      </div>
+                      {isStory && (
+                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                          <span className="w-11 h-11 rounded-full bg-black/50 text-white flex items-center justify-center">
+                            <Play className="w-5 h-5 fill-white ml-0.5" />
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="p-2.5 space-y-1.5 bg-[#0F141F]">
+                      <p className="text-xs font-bold text-white line-clamp-2">{item.title}</p>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10px] text-slate-400 truncate">
+                          {isStory ? 'Tap to view story' : item.authorName}
+                        </span>
+                        {!isStory && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openShare('video', item);
+                            }}
+                            className="px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold flex items-center gap-1 shrink-0"
+                            title="Share & Earn"
+                          >
+                            <Share2 className="w-3 h-3" />
+                            <span>Share &amp; Earn</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

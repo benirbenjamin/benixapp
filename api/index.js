@@ -95347,7 +95347,8 @@ var WalletService = class {
         "ad_revenue",
         "ad_impression_credit",
         "referral_earning",
-        "benixpay_settlement"
+        "benixpay_settlement",
+        "story_view_reward"
       ].includes(type);
       const newTotalEarnings = isEarningType ? Number(wallet.total_earnings || 0) + amount : Number(wallet.total_earnings || 0);
       await client.query(
@@ -128126,7 +128127,10 @@ async function ensureStoriesTable() {
       likes INT DEFAULT 0,
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
       expires_at TIMESTAMP WITH TIME ZONE DEFAULT (CURRENT_TIMESTAMP + INTERVAL '24 hours')
-    );
+    )
+  `).catch(() => {
+  });
+  await query(`
     CREATE TABLE IF NOT EXISTS stories (
       id VARCHAR(255) PRIMARY KEY,
       user_id VARCHAR(255),
@@ -128138,7 +128142,7 @@ async function ensureStoriesTable() {
       duration NUMERIC(6,2) DEFAULT 5.0,
       created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
       expires_at TIMESTAMP WITH TIME ZONE DEFAULT (CURRENT_TIMESTAMP + INTERVAL '24 hours')
-    );
+    )
   `).catch(() => {
   });
   await query("ALTER TABLE core_stories ALTER COLUMN media_url TYPE TEXT;").catch(() => {
@@ -128190,6 +128194,7 @@ setInterval(cleanupExpiredStories, 30 * 60 * 1e3);
 app.get("/api/stories", async (req, res) => {
   try {
     await ensureStoriesTable();
+    await cleanupExpiredStories();
     const result = await query(
       `SELECT id, user_id as "authorId", author_name as "authorName", author_avatar as "authorAvatar",
               media_url as "mediaUrl", caption, COALESCE(media_type, 'image') as "mediaType",
@@ -128244,11 +128249,19 @@ app.post("/api/stories/:id/view", async (req, res) => {
     `).catch(() => {
     });
     await query("UPDATE core_stories SET views = COALESCE(views, 0) + 1 WHERE id = $1", [id]);
+    let viewerUserId = "";
+    let isNewViewer = false;
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith("Bearer ")) {
       const decoded = verifyToken(authHeader.substring(7));
       if (decoded?.id) {
-        const uRes = await query("SELECT name, channel_name, avatar_url FROM core_users WHERE id = $1", [decoded.id]).catch(() => ({ rows: [] }));
+        viewerUserId = String(decoded.id);
+        const existingViewer = await query(
+          "SELECT id FROM story_viewers WHERE story_id = $1 AND viewer_id = $2 LIMIT 1",
+          [id, viewerUserId]
+        ).catch(() => ({ rowCount: 0, rows: [] }));
+        isNewViewer = existingViewer.rowCount === 0;
+        const uRes = await query("SELECT name, channel_name, avatar_url FROM core_users WHERE id = $1", [viewerUserId]).catch(() => ({ rows: [] }));
         const viewerName = uRes.rows[0]?.channel_name || uRes.rows[0]?.name || decoded.email?.split("@")[0] || "Member";
         const viewerAvatar = uRes.rows[0]?.avatar_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(viewerName)}&background=3B82F6&color=fff`;
         const vId = "sv_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6);
@@ -128256,9 +128269,40 @@ app.post("/api/stories/:id/view", async (req, res) => {
           `INSERT INTO story_viewers (id, story_id, viewer_id, viewer_name, viewer_avatar, viewed_at)
            VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)
            ON CONFLICT (story_id, viewer_id) DO UPDATE SET viewed_at = CURRENT_TIMESTAMP`,
-          [vId, id, decoded.id, viewerName, viewerAvatar]
+          [vId, id, viewerUserId, viewerName, viewerAvatar]
         ).catch(() => {
         });
+      }
+    }
+    if (isNewViewer && viewerUserId) {
+      try {
+        const storyRes = await query("SELECT user_id FROM core_stories WHERE id = $1 LIMIT 1", [id]).catch(() => ({ rows: [] }));
+        const authorId = storyRes.rows[0]?.user_id;
+        if (authorId && String(authorId) !== viewerUserId) {
+          let amount = Number(await getSystemSetting4("story_view_payout", "")) || 0;
+          if (!amount) {
+            const settingsRow = await query("SELECT value FROM core_system_settings WHERE key = 'platform_all_apps' LIMIT 1").catch(() => ({ rows: [] }));
+            if (settingsRow.rows[0]?.value) {
+              try {
+                const parsed = typeof settingsRow.rows[0].value === "string" ? JSON.parse(settingsRow.rows[0].value) : settingsRow.rows[0].value;
+                amount = Number(parsed?.adsense?.google_ad_view_payout ?? 0.02) || 0.02;
+              } catch {
+              }
+            }
+          }
+          if (amount > 0) {
+            await WalletService.credit(
+              String(authorId),
+              amount,
+              "stories",
+              "story_view_reward",
+              `Story view reward (${id})`,
+              `story_view_${id}_${viewerUserId}_${Date.now()}`
+            ).catch(() => {
+            });
+          }
+        }
+      } catch {
       }
     }
     return res.json({ success: true });
@@ -128304,7 +128348,7 @@ app.post("/api/stories", authenticateToken, async (req, res) => {
     if (!mediaUrl) return res.status(400).json({ error: "Story media is required." });
     const determinedType = mediaType || (mediaUrl.startsWith("data:video") || /\.(mp4|webm|mov|ogg)(\?.*)?$/i.test(mediaUrl) ? "video" : "image");
     const parsedDuration = Number(duration) || (determinedType === "video" ? 15 : 5);
-    const finalDuration = determinedType === "video" ? Math.min(45, parsedDuration) : parsedDuration;
+    const finalDuration = determinedType === "video" ? Math.min(60, parsedDuration) : parsedDuration;
     await ensureStoriesTable();
     let authorName = req.user.email?.split("@")[0] || "Benix Creator";
     let authorAvatar = "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=300&auto=format&fit=crop&q=80";
@@ -129145,7 +129189,7 @@ app.get("/api/creator/studio-analytics", authenticateToken, async (req, res) => 
     const earningsRes = await query(
       `SELECT COALESCE(SUM(amount), 0) as earnings
        FROM core_wallet_transactions
-       WHERE user_id = $1 AND type IN ('video_sale', 'creator_commission', 'ad_revenue')`,
+       WHERE user_id = $1 AND type IN ('video_sale', 'creator_commission', 'ad_revenue', 'story_view_reward')`,
       [userId]
     ).catch(() => ({ rows: [{ earnings: 0 }] }));
     const todayStr = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
@@ -133123,6 +133167,7 @@ app.post("/api/admin/settings/all-apps", authenticateToken, requireAdminRole, as
       if (a6.google_ad_click_payout !== void 0) await setSystemSetting4("google_ad_click_payout", String(a6.google_ad_click_payout));
       if (a6.custom_ad_view_payout !== void 0) await setSystemSetting4("custom_ad_view_payout", String(a6.custom_ad_view_payout));
       if (a6.custom_ad_click_payout !== void 0) await setSystemSetting4("custom_ad_click_payout", String(a6.custom_ad_click_payout));
+      if (a6.story_view_payout !== void 0) await setSystemSetting4("story_view_payout", String(a6.story_view_payout));
       if (a6.client_id !== void 0) await setSystemSetting4("adsense_client_id", String(a6.client_id));
     }
     if (payload.branding || payload.contacts) {

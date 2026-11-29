@@ -1008,6 +1008,7 @@ export const CreatorStudioPage: React.FC = () => {
       {showUploadModal && (
         <CreateMediaModal
           isOpen={showUploadModal}
+          initialTab="video"
           onClose={() => setShowUploadModal(false)}
           onSuccess={() => {
             setShowUploadModal(false);
