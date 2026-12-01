@@ -6,6 +6,9 @@
       "memory": 1024
     }
   },
+  "crons": [
+    { "path": "/api/cron/reengagement", "schedule": "0 9 * * *" }
+  ],
   "rewrites": [
     { "source": "/sitemap.xml", "destination": "/api/index?__path=sitemap.xml" },
     { "source": "/robots.txt", "destination": "/api/index?__path=robots.txt" },

@@ -133054,6 +133054,105 @@ app.post("/api/analytics/track", async (req, res) => {
     return res.json({ success: false, ignored: true });
   }
 });
+async function processReengagementEmails(limit = 50) {
+  await query(`
+    CREATE TABLE IF NOT EXISTS user_reengagement (
+      user_id VARCHAR(255) PRIMARY KEY,
+      stage INT DEFAULT 0,
+      last_sent_at TIMESTAMP WITH TIME ZONE,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `).catch(() => {
+  });
+  const usersRes = await query(
+    `SELECT u.id, u.email, u.name, u.channel_name,
+            COALESCE(u.last_seen_at, u.created_at) AS last_activity,
+            COALESCE(r.stage, 0) AS stage
+     FROM core_users u
+     LEFT JOIN user_reengagement r ON r.user_id = u.id
+     WHERE u.email IS NOT NULL AND u.email <> ''
+       AND COALESCE(u.role, 'user') NOT IN ('admin', 'superadmin')
+     ORDER BY COALESCE(u.last_seen_at, u.created_at) ASC
+     LIMIT $1`,
+    [limit]
+  ).catch(() => ({ rows: [] }));
+  const now = Date.now();
+  let sent = 0;
+  for (const u of usersRes.rows) {
+    const stage = Number(u.stage) || 0;
+    if (stage >= 6) continue;
+    const last = u.last_activity ? new Date(u.last_activity).getTime() : 0;
+    const daysInactive = last ? (now - last) / 864e5 : 0;
+    const thresholdDays = 2 * (Math.pow(2, stage + 1) - 1);
+    if (daysInactive < thresholdDays) continue;
+    const displayName = u.channel_name || u.name || "there";
+    try {
+      await EmailService.sendEmail({
+        to: u.email,
+        subject: "We miss you on Benix.Space \u2014 come explore what\u2019s new",
+        html: `
+          <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #0b0e14; color: #f8fafc; border-radius: 16px; border: 1px solid #1e293b; overflow: hidden;">
+            <div style="background: linear-gradient(135deg, #2563eb, #7c3aed); padding: 28px; text-align: center;">
+              <h1 style="margin: 0; font-size: 24px; font-weight: 800; color: #fff;">We miss you, ${displayName}!</h1>
+              <p style="margin: 6px 0 0; color: #dbeafe; font-size: 14px;">It has been a while since you explored Benix.Space.</p>
+            </div>
+            <div style="padding: 24px;">
+              <p style="font-size: 14px; color: #cbd5e1; line-height: 1.6;">There is a lot waiting for you:</p>
+              <ul style="color: #cbd5e1; font-size: 14px; line-height: 1.9; padding-left: 20px;">
+                <li>\u{1F4FA} Live Rwandan TV channels &amp; 24/7 radio</li>
+                <li>\u{1F3AC} Creator videos, shorts and 24h stories</li>
+                <li>\u{1F3B5} Voxify choir music &amp; the marketplace</li>
+                <li>\u{1F3B2} RollDice games &amp; instant wallet rewards</li>
+                <li>\u{1F4AC} Direct messages and new people to meet</li>
+              </ul>
+              <div style="text-align: center; margin-top: 24px;">
+                <a href="https://www.benix.space" style="display: inline-block; padding: 12px 28px; background: #2563eb; color: #fff; text-decoration: none; border-radius: 10px; font-weight: 800;">Explore Benix.Space</a>
+              </div>
+              <p style="font-size: 11px; color: #64748b; margin-top: 24px; text-align: center;">You are receiving this because you have a Benix.Space account. Sign in to manage your email preferences.</p>
+            </div>
+          </div>`
+      });
+      await query(
+        `INSERT INTO user_reengagement (user_id, stage, last_sent_at, updated_at)
+         VALUES ($1, $2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         ON CONFLICT (user_id) DO UPDATE SET stage = $2, last_sent_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP`,
+        [u.id, stage + 1]
+      ).catch(() => {
+      });
+      sent++;
+    } catch (emailErr) {
+      console.warn("[reengagement] email failed for", u.email, emailErr?.message);
+    }
+  }
+  return { sent, checked: usersRes.rows.length };
+}
+async function runReengagementHandler(req, res) {
+  const expected = process.env.CRON_SECRET || process.env.JWT_SECRET;
+  const authHeader = String(req.headers.authorization || "");
+  const provided = req.headers["x-cron-secret"] || (authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "") || req.query?.secret;
+  const isVercelCron = Boolean(req.headers["x-vercel-cron"]);
+  if (!isVercelCron && (!expected || provided !== expected)) {
+    return res.status(401).json({ success: false, error: "Unauthorized cron request." });
+  }
+  try {
+    const result = await processReengagementEmails(100);
+    return res.json({ success: true, ...result });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+app.get("/api/cron/reengagement", runReengagementHandler);
+app.post("/api/cron/reengagement", runReengagementHandler);
+if (!process.env.VERCEL) {
+  setTimeout(() => {
+    processReengagementEmails(25).catch(() => {
+    });
+  }, 15e3);
+  setInterval(() => {
+    processReengagementEmails(25).catch(() => {
+    });
+  }, 6 * 60 * 60 * 1e3);
+}
 app.get("/api/admin/analytics", authenticateToken, requireAdminRole, async (req, res) => {
   try {
     await ensureAnalyticsEventsTable();
