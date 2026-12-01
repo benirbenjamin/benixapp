@@ -174,21 +174,7 @@ export const ActionNotificationProvider: React.FC<{ children: React.ReactNode }>
       });
     }
 
-    // 5. Welcome Concierge Message (Inbox action)
-    const hasReadWelcome = localStorage.getItem('benix_welcome_inbox_read') === 'true';
-    if (!hasReadWelcome) {
-      list.push({
-        id: 'act_welcome_inbox',
-        title: 'New Message from Concierge',
-        body: 'Welcome to Benix.Space! Tap to open your inbox and chat with our 24/7 team.',
-        time: 'Inbox Message',
-        category: 'inbox',
-        route: '/messages',
-        actionLabel: 'Open Inbox',
-        isActionable: true,
-        unread: !readIds.includes('act_welcome_inbox')
-      });
-    }
+    // (Removed the fake "New Message from Concierge" action so the tray only shows real messages)
 
     return list;
   }, [user, wallet?.bonus_balance, hasAppProfile, readIds, referralRewardAmount, formatAmount]);

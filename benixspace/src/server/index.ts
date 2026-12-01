@@ -399,6 +399,9 @@ export const initCoreNotificationsTable = async () => {
       CREATE INDEX IF NOT EXISTS idx_core_notif_user ON core_notifications(user_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_core_notif_role ON core_notifications(recipient_role, created_at DESC);
     `);
+    await query(`ALTER TABLE core_notifications ADD COLUMN IF NOT EXISTS action_url TEXT`).catch(() => {});
+    await query(`ALTER TABLE core_notifications ADD COLUMN IF NOT EXISTS metadata JSONB`).catch(() => {});
+    await query(`ALTER TABLE core_notifications ADD COLUMN IF NOT EXISTS recipient_role VARCHAR(32) DEFAULT 'user'`).catch(() => {});
   } catch (err: any) {
     console.warn('Could not initialize core_notifications table:', err?.message);
   }
@@ -2673,6 +2676,32 @@ app.get('/api/chat/partner-status/:partnerId', authenticateToken, async (req: Au
 });
 
 // Send Chat Message with Automatic Pay-As-You-Chat Execution for Private Accounts
+async function ensureChatMessagesSchema() {
+  await query(`
+    CREATE TABLE IF NOT EXISTS chat_direct_messages (
+      id VARCHAR(255) PRIMARY KEY,
+      sender_id VARCHAR(255) NOT NULL,
+      recipient_id VARCHAR(255) NOT NULL,
+      message TEXT,
+      is_voice BOOLEAN DEFAULT FALSE,
+      voice_duration VARCHAR(50),
+      is_paid BOOLEAN DEFAULT FALSE,
+      amount_paid NUMERIC(15,2) DEFAULT 0,
+      creator_earning NUMERIC(15,2) DEFAULT 0,
+      status VARCHAR(20) DEFAULT 'sent',
+      read_at TIMESTAMP WITH TIME ZONE,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `).catch(() => {});
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'sent'`).catch(() => {});
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS read_at TIMESTAMP WITH TIME ZONE`).catch(() => {});
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS is_voice BOOLEAN DEFAULT FALSE`).catch(() => {});
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS voice_duration VARCHAR(50)`).catch(() => {});
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS is_paid BOOLEAN DEFAULT FALSE`).catch(() => {});
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS amount_paid NUMERIC(15,2) DEFAULT 0`).catch(() => {});
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS creator_earning NUMERIC(15,2) DEFAULT 0`).catch(() => {});
+}
+
 app.post('/api/chat/send-message', authenticateToken, async (req: AuthenticatedRequest, res) => {
   try {
     const senderId = req.user!.id;
@@ -2692,20 +2721,7 @@ app.post('/api/chat/send-message', authenticateToken, async (req: AuthenticatedR
       }
     }
 
-    await query(`
-      CREATE TABLE IF NOT EXISTS chat_direct_messages (
-        id VARCHAR(255) PRIMARY KEY,
-        sender_id VARCHAR(255) NOT NULL,
-        recipient_id VARCHAR(255) NOT NULL,
-        message TEXT,
-        is_voice BOOLEAN DEFAULT FALSE,
-        voice_duration VARCHAR(50),
-        is_paid BOOLEAN DEFAULT FALSE,
-        amount_paid NUMERIC(15,2) DEFAULT 0,
-        creator_earning NUMERIC(15,2) DEFAULT 0,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-      );
-    `).catch(() => {});
+    await ensureChatMessagesSchema();
 
     // Update sender last_seen_at
     await query("ALTER TABLE core_users ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP;").catch(() => {});
@@ -2787,9 +2803,15 @@ app.post('/api/chat/send-message', authenticateToken, async (req: AuthenticatedR
     try {
       const senderName = req.user?.channel_name || req.user?.name || req.user?.email?.split('@')[0] || 'Someone';
       await query(
-        `INSERT INTO core_notifications (user_id, title, message, type, recipient_role)
-         VALUES ($1, $2, $3, 'chat', 'user')`,
-        [recipientId, `New message from ${senderName}`, (message || 'Sent an attachment').slice(0, 100)]
+        `INSERT INTO core_notifications (user_id, title, message, type, recipient_role, action_url, metadata)
+         VALUES ($1, $2, $3, 'chat', 'user', $4, $5)`,
+        [
+          recipientId,
+          `New message from ${senderName}`,
+          (message || 'Sent an attachment').slice(0, 100),
+          `/messages?user=${encodeURIComponent(String(senderId))}`,
+          JSON.stringify({ senderId, messageId: msgId })
+        ]
       );
     } catch {}
 
@@ -3009,20 +3031,7 @@ app.get('/api/chat/conversations', authenticateToken, async (req: AuthenticatedR
   try {
     const userId = req.user!.id;
 
-    await query(`
-      CREATE TABLE IF NOT EXISTS chat_direct_messages (
-        id VARCHAR(255) PRIMARY KEY,
-        sender_id VARCHAR(255) NOT NULL,
-        recipient_id VARCHAR(255) NOT NULL,
-        message TEXT,
-        is_voice BOOLEAN DEFAULT FALSE,
-        voice_duration VARCHAR(50),
-        is_paid BOOLEAN DEFAULT FALSE,
-        amount_paid NUMERIC(15,2) DEFAULT 0,
-        creator_earning NUMERIC(15,2) DEFAULT 0,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-      );
-    `).catch(() => {});
+    await ensureChatMessagesSchema();
 
     // Update user's last_seen_at
     await query("UPDATE core_users SET last_seen_at = CURRENT_TIMESTAMP WHERE id = $1", [userId]).catch(() => {});
@@ -3105,6 +3114,23 @@ app.get('/api/chat/conversations', authenticateToken, async (req: AuthenticatedR
           phone: u.phone,
           messages: []
         });
+      } else {
+        // Partner account may have been removed; still surface the conversation so messages remain readable
+        conversations.push({
+          partnerId: pid,
+          partnerName: 'Benix Member',
+          partnerAvatar: `https://ui-avatars.com/api/?name=${encodeURIComponent('Benix Member')}&background=64748B&color=fff&bold=true`,
+          partnerCity: 'Rwanda',
+          tag: 'Member',
+          unreadCount,
+          lastMessage: lastMsg ? (lastMsg.is_voice ? '🎤 Voice message' : lastMsg.message) : 'Conversation started',
+          lastMessageTime: lastMsg ? formatRwandaTime(lastMsg.created_at) : 'Today',
+          verified: false,
+          online: false,
+          privacyMode: 'public',
+          phone: null,
+          messages: []
+        });
       }
     }
 
@@ -3118,6 +3144,7 @@ app.get('/api/chat/conversations', authenticateToken, async (req: AuthenticatedR
 app.get('/api/chat/unread-count', authenticateToken, async (req: AuthenticatedRequest, res) => {
   try {
     const userId = req.user!.id;
+    await ensureChatMessagesSchema();
     const r = await query(
       `SELECT COUNT(*)::int as unread FROM chat_direct_messages WHERE recipient_id = $1 AND (status IS NULL OR status != 'read')`,
       [userId]
@@ -3145,29 +3172,7 @@ app.get('/api/chat/messages/:partnerId', authenticateToken, async (req: Authenti
     }
 
     // Ensure chat_direct_messages table and columns exist in PostgreSQL
-    await query(`
-      CREATE TABLE IF NOT EXISTS chat_direct_messages (
-        id VARCHAR(255) PRIMARY KEY,
-        sender_id VARCHAR(255) NOT NULL,
-        recipient_id VARCHAR(255) NOT NULL,
-        message TEXT NOT NULL,
-        is_voice BOOLEAN DEFAULT false,
-        voice_duration INT,
-        is_paid BOOLEAN DEFAULT false,
-        amount_paid NUMERIC(10,2) DEFAULT 0,
-        creator_earning NUMERIC(10,2) DEFAULT 0,
-        status VARCHAR(20) DEFAULT 'sent',
-        read_at TIMESTAMP WITH TIME ZONE,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-      );
-      ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'sent';
-      ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS read_at TIMESTAMP WITH TIME ZONE;
-      ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS is_voice BOOLEAN DEFAULT false;
-      ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS voice_duration INT;
-      ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS is_paid BOOLEAN DEFAULT false;
-      ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS amount_paid NUMERIC(10,2) DEFAULT 0;
-      ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS creator_earning NUMERIC(10,2) DEFAULT 0;
-    `).catch(() => {});
+    await ensureChatMessagesSchema();
 
     // Mark incoming messages from partnerId as READ
     await query(
@@ -10224,7 +10229,9 @@ app.post('/api/analytics/track', async (req, res) => {
 
     return res.json({ success: true });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err.message });
+    // Telemetry must never break the app; log and accept silently
+    console.warn('[analytics/track] ignored:', err?.message);
+    return res.json({ success: false, ignored: true });
   }
 });
 

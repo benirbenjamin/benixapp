@@ -553,7 +553,7 @@ export const MessagesPage: React.FC = () => {
       if (activePartnerId && activePartnerId !== 'support') {
         fetchMessages(activePartnerId);
       }
-    }, 2500);
+    }, 6000);
 
     return () => clearInterval(interval);
   }, [user, activePartnerId]);

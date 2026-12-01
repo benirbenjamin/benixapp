@@ -112,7 +112,7 @@ export const RouteAnalyticsTracker: React.FC = () => {
           }).catch(() => {});
         } catch {}
       }
-    }, 30000);
+    }, 120000);
     return () => clearInterval(interval);
   }, []);
 

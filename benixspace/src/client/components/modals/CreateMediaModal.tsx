@@ -237,12 +237,13 @@ export const CreateMediaModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
       try {
         const video = document.createElement('video');
         video.preload = 'auto';
-        video.muted = true;
+        video.muted = false;
         video.playsInline = true;
         const objectUrl = URL.createObjectURL(file);
         video.src = objectUrl;
 
         video.onloadedmetadata = () => {
+          let audioCtx: AudioContext | null = null;
           try {
             const width = Math.min(video.videoWidth || 540, 540);
             const height = Math.round((width * (video.videoHeight || 960)) / (video.videoWidth || 540));
@@ -264,17 +265,36 @@ export const CreateMediaModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
               return;
             }
 
-            const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
+            // Capture the original audio track so trimmed stories keep sound
+            try {
+              const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+              if (AudioCtx) {
+                audioCtx = new AudioCtx();
+                audioCtx.resume().catch(() => {});
+                const sourceNode = audioCtx.createMediaElementSource(video);
+                const destNode = audioCtx.createMediaStreamDestination();
+                sourceNode.connect(destNode);
+                destNode.stream.getAudioTracks().forEach((track) => stream.addTrack(track));
+              }
+            } catch (audioErr) {
+              console.warn('Story audio capture unavailable:', audioErr);
+            }
+
+            const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+              ? 'video/webm;codecs=vp8,opus'
+              : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
               ? 'video/webm;codecs=vp8'
               : MediaRecorder.isTypeSupported('video/webm')
               ? 'video/webm'
               : 'video/mp4';
+            const hasAudio = stream.getAudioTracks().length > 0;
 
             let recorder: MediaRecorder;
             try {
               recorder = new MediaRecorder(stream, {
                 mimeType,
-                videoBitsPerSecond: 800000 // Compressed mobile 800 kbps for high speed
+                videoBitsPerSecond: 800000,
+                ...(hasAudio ? { audioBitsPerSecond: 128000 } : {})
               });
             } catch {
               URL.revokeObjectURL(objectUrl);
@@ -292,6 +312,7 @@ export const CreateMediaModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
 
             recorder.onstop = () => {
               URL.revokeObjectURL(objectUrl);
+              if (audioCtx) audioCtx.close().catch(() => {});
               const blob = new Blob(chunks, { type: mimeType });
               const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
               const cleanType = mimeType.split(';')[0];
@@ -301,27 +322,34 @@ export const CreateMediaModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
 
             video.currentTime = startTime;
             video.onseeked = () => {
-              recorder.start(100);
-              video.play().catch(() => {});
+              video.play().then(() => {
+                recorder.start(100);
 
-              const renderLoop = () => {
-                if (video.currentTime >= targetEnd || video.paused || video.ended) {
-                  video.pause();
-                  if (recorder.state === 'recording') recorder.stop();
-                  return;
-                }
-                ctx.drawImage(video, 0, 0, width, height);
-                if (onProgress) {
-                  const elapsed = video.currentTime - startTime;
-                  const pct = Math.min(100, Math.max(0, Math.round((elapsed / totalClipTime) * 100)));
-                  onProgress(pct);
-                }
-                requestAnimationFrame(renderLoop);
-              };
-              renderLoop();
+                const renderLoop = () => {
+                  if (video.currentTime >= targetEnd || video.paused || video.ended) {
+                    video.pause();
+                    if (recorder.state === 'recording') recorder.stop();
+                    return;
+                  }
+                  ctx.drawImage(video, 0, 0, width, height);
+                  if (onProgress) {
+                    const elapsed = video.currentTime - startTime;
+                    const pct = Math.min(100, Math.max(0, Math.round((elapsed / totalClipTime) * 100)));
+                    onProgress(pct);
+                  }
+                  requestAnimationFrame(renderLoop);
+                };
+                renderLoop();
+              }).catch(() => {
+                // Autoplay with sound blocked: keep the original file (audio intact)
+                URL.revokeObjectURL(objectUrl);
+                if (audioCtx) audioCtx.close().catch(() => {});
+                resolve(file);
+              });
             };
           } catch {
             URL.revokeObjectURL(objectUrl);
+            if (audioCtx) audioCtx.close().catch(() => {});
             resolve(file);
           }
         };

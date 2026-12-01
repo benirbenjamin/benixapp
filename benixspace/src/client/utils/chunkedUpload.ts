@@ -198,5 +198,7 @@ export async function uploadFileInChunks(
   file: File,
   options: UploadOptions = {}
 ): Promise<string> {
-  return uploadDirectToR2(file, options);
+  // Use the server-side chunked upload directly. Direct-to-R2 browser uploads
+  // require bucket CORS, which the current R2 token cannot configure.
+  return uploadChunksToServer(file, options);
 }
