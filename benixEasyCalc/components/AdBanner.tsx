@@ -10,7 +10,7 @@ interface AdBannerProps {
 }
 
 export default function AdBanner({
-  slotId = 'default-slot',
+  slotId = '7034214536',
   format = 'auto',
   className = '',
   position = 'top',
@@ -46,7 +46,7 @@ export default function AdBanner({
           className="adsbygoogle block"
           style={{ display: 'block', minHeight: format === 'horizontal' ? '90px' : '100px' }}
           data-ad-client="ca-pub-4078466828008985"
-          data-ad-slot={slotId !== 'default-slot' ? slotId : undefined}
+          data-ad-slot={slotId && slotId !== 'default-slot' ? slotId : '7034214536'}
           data-ad-format={format}
           data-full-width-responsive="true"
         />

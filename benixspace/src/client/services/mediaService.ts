@@ -56,10 +56,12 @@ export function deriveStationCountry(country?: string | null, location?: string 
 }
 
 function normalizeStationList(list: any[]): Station[] {
-  return list.map((st) => ({
-    ...st,
-    country: st.country || deriveStationCountry(st.country, st.location)
-  }));
+  return list
+    .filter((st) => st && st.is_active !== false && st.is_active !== 0 && st.is_active !== 'false')
+    .map((st) => ({
+      ...st,
+      country: st.country || deriveStationCountry(st.country, st.location)
+    }));
 }
 
 export const ALL_REAL_STATIONS: Station[] = (rawStations as Station[]).map((st) => ({
@@ -117,25 +119,27 @@ export const DATABASE_VIDEOS: VideoItem[] = [
 export async function fetchTvStations(): Promise<Station[]> {
   try {
     const res = await axios.get('/api/modules/tv/stations', { timeout: 8000 });
-    if (res.data?.stations && Array.isArray(res.data.stations) && res.data.stations.length > 0) {
+    if (Array.isArray(res.data?.stations)) {
+      // Trust the API result even when it is empty (e.g. all stations inactive).
       return normalizeStationList(res.data.stations);
     }
   } catch (err) {
     console.warn('Loading TV stations from real backup dataset:', err);
   }
-  return DATABASE_TV_STATIONS;
+  return DATABASE_TV_STATIONS.filter((s) => s.is_active !== false);
 }
 
 export async function fetchRadioStations(): Promise<Station[]> {
   try {
     const res = await axios.get('/api/modules/radio/stations', { timeout: 8000 });
-    if (res.data?.stations && Array.isArray(res.data.stations) && res.data.stations.length > 0) {
+    if (Array.isArray(res.data?.stations)) {
+      // Trust the API result even when it is empty (e.g. all stations inactive).
       return normalizeStationList(res.data.stations);
     }
   } catch (err) {
     console.warn('Loading Radio stations from real backup dataset:', err);
   }
-  return DATABASE_RADIO_STATIONS;
+  return DATABASE_RADIO_STATIONS.filter((s) => s.is_active !== false);
 }
 
 export async function fetchVideos(): Promise<VideoItem[]> {

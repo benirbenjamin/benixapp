@@ -4,6 +4,7 @@ import {
   Download, CheckCircle2, RotateCw, MonitorPlay, Film, Share2
 } from 'lucide-react';
 import type { Station } from '../../services/mediaService';
+import { toPlayableAudioStreamUrl } from '../../utils/streamUrl';
 import { RadioAdModal } from '../ads/RadioAdModal';
 import { TVAdOverlay } from '../ads/TVAdOverlay';
 import { CompanionAdBanner } from '../ads/CompanionAdBanner';
@@ -158,7 +159,7 @@ export const BenixPlayerModal: React.FC<BenixPlayerModalProps> = ({ station, onC
       }
     } else if (!isVideo && audioRef.current) {
       const audio = audioRef.current;
-      audio.src = streamUrl;
+      audio.src = toPlayableAudioStreamUrl(streamUrl);
       audio.volume = volume;
       audio
         .play()

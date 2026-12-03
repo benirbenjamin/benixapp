@@ -13,9 +13,12 @@ export const RadioSection: React.FC = () => {
     fetch('/api/modules/radio/stations')
       .then((res) => res.json())
       .then((data) => {
-        setStations(data.stations || []);
-        if (data.stations?.length > 0) {
-          setActiveStation(data.stations[0]);
+        const activeStations = (Array.isArray(data.stations) ? data.stations : []).filter(
+          (s: any) => s && s.is_active !== false
+        );
+        setStations(activeStations);
+        if (activeStations.length > 0) {
+          setActiveStation(activeStations[0]);
         }
       })
       .catch(() => {});

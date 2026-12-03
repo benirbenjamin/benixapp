@@ -1,12 +1,13 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import dns from 'dns/promises';
-import { query } from '../db/db';
+import { query, hasValidDbConfig } from '../db/db';
 import { authenticateToken, requireAdminRole, requireStaffRole, AuthenticatedRequest } from '../auth/auth';
 import { CloudBillingService } from '../services/cloud/cloudBillingService';
 import { CoolifyAdapter } from '../services/cloud/coolifyAdapter';
 import { WalletService } from '../services/walletService';
 import { initCloudDb } from '../db/initCloudDb';
+import { getRuntimeProfile, getEnvironmentReadiness } from '../utils/runtime';
 
 export const cloudRouter = Router();
 
@@ -14,6 +15,10 @@ export const cloudRouter = Router();
 let isCloudDbReady = false;
 cloudRouter.use(async (req, res, next) => {
   if (!isCloudDbReady) {
+    if (!hasValidDbConfig) {
+      isCloudDbReady = true;
+      return next();
+    }
     try {
       await initCloudDb();
       isCloudDbReady = true;
@@ -22,6 +27,123 @@ cloudRouter.use(async (req, res, next) => {
     }
   }
   next();
+});
+
+// =========================================================================
+// 0. RUNTIME, HOSTING & ENVIRONMENT DIAGNOSTICS
+// =========================================================================
+
+/**
+ * Public hosting/platform status.
+ * Reports whether the app is running on Vercel or a VPS, which database
+ * engines are available, and whether a hosting space (VPS node) is connected.
+ */
+cloudRouter.get('/platform-status', async (req, res) => {
+  const runtime = getRuntimeProfile();
+  let servers: any[] = [];
+  let serversError: string | null = null;
+
+  if (hasValidDbConfig) {
+    try {
+      const srvRes = await query(
+        `SELECT id, name, provider, public_ip, region, status, deployment_engine,
+                is_enabled_for_deployments, hosted_apps_count, last_heartbeat
+         FROM cloud_servers ORDER BY created_at ASC`
+      );
+      servers = srvRes.rows;
+    } catch (err: any) {
+      serversError = err?.message || 'Could not read hosting servers.';
+    }
+  }
+
+  const activeServers = servers.filter(
+    (s) => s.status !== 'offline' && s.status !== 'maintenance' && s.is_enabled_for_deployments !== false
+  );
+
+  return res.json({
+    success: true,
+    runtime,
+    environment: getEnvironmentReadiness(),
+    hosting: {
+      // A "connected space" is a registered hosting node that is not offline.
+      connectedSpace: activeServers.length > 0,
+      connectedServers: activeServers.length,
+      totalServers: servers.length,
+      canHostStaticSites: runtime.deployments.staticSites,
+      canHostDynamicApps:
+        runtime.deployments.dynamicApps || activeServers.length > 0,
+      canCreatePostgres: runtime.database.postgres && runtime.database.configured,
+      canCreateMysql:
+        runtime.database.mysql &&
+        (activeServers.length > 0 || runtime.coolify.configured),
+      requiresServerForMysql: runtime.mode === 'vps',
+      servers: servers.map((s) => ({
+        id: s.id,
+        name: s.name,
+        status: s.status,
+        engine: s.deployment_engine,
+        region: s.region,
+        hostedApps: Number(s.hosted_apps_count || 0),
+        lastHeartbeat: s.last_heartbeat
+      })),
+      serversError
+    },
+    timestamp: new Date().toISOString()
+  });
+});
+
+/**
+ * Staff-only granular environment check. Returns configured flags only, never
+ * the secret values themselves.
+ */
+cloudRouter.get('/admin/env-check', authenticateToken, requireStaffRole, (req, res) => {
+  const specs = [
+    { key: 'DATABASE_URL', group: 'Database', required: true, aliases: ['POSTGRES_URL', 'POSTGRES_URL_NON_POOLING'] },
+    { key: 'JWT_SECRET', group: 'Security', required: true, aliases: ['AUTH_SECRET'] },
+    { key: 'APP_URL', group: 'Platform', required: false, aliases: [] },
+    { key: 'CRON_SECRET', group: 'Automation', required: false, aliases: [] },
+    { key: 'COOLIFY_API_URL', group: 'Hosting / VPS', required: false, aliases: [] },
+    { key: 'COOLIFY_API_TOKEN', group: 'Hosting / VPS', required: false, aliases: [] },
+    { key: 'RESEND_API_KEY', group: 'Email', required: false, aliases: [] },
+    { key: 'SMTP_HOST', group: 'Email', required: false, aliases: [] },
+    { key: 'SMTP_PORT', group: 'Email', required: false, aliases: [] },
+    { key: 'SMTP_USER', group: 'Email', required: false, aliases: [] },
+    { key: 'SMTP_PASS', group: 'Email', required: false, aliases: [] },
+    { key: 'EMAIL_FROM', group: 'Email', required: false, aliases: [] },
+    { key: 'R2_ENDPOINT', group: 'Storage', required: false, aliases: [] },
+    { key: 'R2_ACCESS_KEY_ID', group: 'Storage', required: false, aliases: [] },
+    { key: 'R2_SECRET_ACCESS_KEY', group: 'Storage', required: false, aliases: [] },
+    { key: 'R2_BUCKET_NAME', group: 'Storage', required: false, aliases: [] },
+    { key: 'R2_PUBLIC_URL', group: 'Storage', required: false, aliases: [] },
+    { key: 'FLUTTERWAVE_PUBLIC_KEY', group: 'Payments', required: false, aliases: [] },
+    { key: 'FLUTTERWAVE_SECRET_KEY', group: 'Payments', required: false, aliases: [] },
+    { key: 'FLUTTERWAVE_ENCRYPTION_KEY', group: 'Payments', required: false, aliases: [] },
+    { key: 'FLUTTERWAVE_SECRET_HASH', group: 'Payments', required: false, aliases: ['FLW_WEBHOOK_HASH'] },
+    { key: 'PAWAPAY_API_TOKEN', group: 'Payments', required: false, aliases: [] },
+    { key: 'PAWAPAY_WEBHOOK_SECRET', group: 'Payments', required: false, aliases: [] },
+    { key: 'SUPERADMIN_EMAIL', group: 'Bootstrap', required: false, aliases: ['DEFAULT_ADMIN_EMAIL'] },
+    { key: 'SUPERADMIN_PASSWORD', group: 'Bootstrap', required: false, aliases: ['DEFAULT_ADMIN_PASSWORD'] }
+  ];
+
+  const vars = specs.map((spec) => {
+    const configuredVia = [spec.key, ...spec.aliases].find((key) => Boolean(String(process.env[key] || '').trim()));
+    return {
+      key: spec.key,
+      group: spec.group,
+      required: spec.required,
+      aliases: spec.aliases,
+      configured: Boolean(configuredVia),
+      configuredVia: configuredVia || null
+    };
+  });
+
+  return res.json({
+    success: true,
+    runtime: getRuntimeProfile(),
+    environment: getEnvironmentReadiness(),
+    vars,
+    missingRequired: vars.filter((v) => v.required && !v.configured).map((v) => v.key)
+  });
 });
 
 // =========================================================================
@@ -2139,6 +2261,20 @@ cloudRouter.post('/databases', authenticateToken, async (req: AuthenticatedReque
       return res.status(400).json({ error: 'Database name, database user, and database identifier are required' });
     }
 
+    const normalizedEngine = String(engine || 'postgres').toLowerCase();
+    if (!['postgres', 'mysql', 'mariadb'].includes(normalizedEngine)) {
+      return res.status(400).json({ error: `Unsupported database engine "${engine}". Choose postgres, mysql, or mariadb.` });
+    }
+
+    const runtime = getRuntimeProfile();
+    if (normalizedEngine !== 'postgres' && runtime.mode === 'vercel') {
+      return res.status(400).json({
+        error: 'MySQL/MariaDB databases are not available on Vercel serverless hosting. Use PostgreSQL, or deploy Benix Cloud on a VPS to provision MySQL.',
+        runtime: runtime.mode,
+        availableEngines: ['postgres']
+      });
+    }
+
     // 1. Quota check (Admins and superadmins have unconstrained quotas)
     const isAdmin = req.user?.role === 'admin' || req.user?.role === 'superadmin';
     if (!isAdmin) {
@@ -2148,6 +2284,68 @@ cloudRouter.post('/databases', authenticateToken, async (req: AuthenticatedReque
           error: `Database quota reached (${quota.currentDbs}/${quota.maxDbs} databases). Please upgrade your hosting plan.`
         });
       }
+    }
+
+    // 1b. MySQL / MariaDB can only run inside a connected VPS container.
+    if (normalizedEngine !== 'postgres') {
+      const srvRes = await query(
+        `SELECT * FROM cloud_servers
+         WHERE is_enabled_for_deployments = true AND is_maintenance = false
+           AND coolify_api_url IS NOT NULL AND coolify_api_url <> ''
+         ORDER BY hosted_apps_count ASC, cpu_usage_percent ASC LIMIT 1`
+      );
+      const server = srvRes.rowCount > 0 ? srvRes.rows[0] : null;
+
+      const adapter = new CoolifyAdapter({
+        apiUrl: server?.coolify_api_url,
+        apiToken: server?.coolify_api_token_encrypted
+      });
+
+      if (!adapter.isConfigured()) {
+        return res.status(503).json({
+          error: 'MySQL/MariaDB provisioning requires a connected VPS hosting node with Coolify API credentials. Register a server under Hosting Services → Multi-VPS Cluster, or set COOLIFY_API_URL and COOLIFY_API_TOKEN.',
+          runtime: runtime.mode
+        });
+      }
+
+      const provisioned = await adapter.createDatabase({
+        name,
+        engine: normalizedEngine as 'mysql' | 'mariadb',
+        dbName,
+        dbUser
+      });
+
+      const dbId = 'cdb-' + crypto.randomUUID();
+      const password = crypto.randomBytes(12).toString('hex') + 'A1!';
+      const inserted = await query(
+        `INSERT INTO cloud_databases (
+          id, project_id, user_id, server_id, name, engine, db_name, db_user,
+          db_password_encrypted, internal_port, host_port, connection_uri_masked,
+          status, coolify_db_uuid
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'active', $13) RETURNING *`,
+        [
+          dbId,
+          projectId || null,
+          userId,
+          server?.id || null,
+          name,
+          normalizedEngine,
+          dbName,
+          dbUser,
+          password,
+          3306,
+          provisioned.hostPort,
+          provisioned.connectionUri,
+          provisioned.dbUuid
+        ]
+      );
+
+      return res.json({
+        success: true,
+        message: `🎉 ${normalizedEngine.toUpperCase()} database provisioned on your connected VPS!`,
+        database: inserted.rows[0],
+        runtime: runtime.mode
+      });
     }
 
     // 2. Real Schema Name
@@ -3372,6 +3570,241 @@ cloudRouter.delete('/admin/servers/:id', authenticateToken, requireStaffRole, as
     const srvId = req.params.id;
     await query('DELETE FROM cloud_servers WHERE id = $1', [srvId]);
     return res.json({ success: true, message: 'Server removed from cluster.' });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * Test a registered VPS node's Coolify connection (Admin only).
+ * Updates the stored status/heartbeat so the dashboard shows a real connected state.
+ */
+cloudRouter.post('/admin/servers/:id/test', authenticateToken, requireStaffRole, async (req, res) => {
+  try {
+    const srvRes = await query('SELECT * FROM cloud_servers WHERE id = $1', [req.params.id]);
+    if (srvRes.rowCount === 0) {
+      return res.status(404).json({ success: false, error: 'Server not found.' });
+    }
+    const server = srvRes.rows[0];
+
+    const adapter = new CoolifyAdapter({
+      apiUrl: server.coolify_api_url,
+      apiToken: server.coolify_api_token_encrypted
+    });
+    const result = await adapter.testConnection();
+
+    const updated = await query(
+      `UPDATE cloud_servers
+       SET status = $1, last_heartbeat = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2 RETURNING *`,
+      [result.success ? 'healthy' : 'offline', req.params.id]
+    );
+
+    return res.json({
+      success: result.success,
+      message: result.message,
+      version: result.version,
+      server: updated.rows[0]
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// =========================================================================
+// HOSTING USERS MANAGEMENT (ADMIN)
+// =========================================================================
+
+/**
+ * List hosting customers with their current plan, usage and trial state.
+ * Query params: ?search=... &filter=hosting|all &limit=100
+ */
+cloudRouter.get('/admin/users', authenticateToken, requireStaffRole, async (req, res) => {
+  try {
+    const search = String(req.query.search || '').trim();
+    const filter = String(req.query.filter || 'hosting').toLowerCase();
+    const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
+
+    const params: any[] = [];
+    const conditions: string[] = [];
+
+    if (search) {
+      params.push(search);
+      const exactRef = `$${params.length}`;
+      params.push(`%${search}%`);
+      const likeRef = `$${params.length}`;
+      conditions.push(`(u.email ILIKE ${likeRef} OR u.name ILIKE ${likeRef} OR u.id::text = ${exactRef})`);
+    }
+
+    if (filter !== 'all') {
+      conditions.push(`(
+        EXISTS (SELECT 1 FROM cloud_subscriptions cs2 WHERE cs2.user_id = u.id::text)
+        OR EXISTS (SELECT 1 FROM cloud_deployments d2 WHERE d2.user_id = u.id::text)
+        OR EXISTS (SELECT 1 FROM cloud_databases db2 WHERE db2.user_id = u.id::text)
+        OR EXISTS (SELECT 1 FROM cloud_user_meta m2 WHERE m2.user_id = u.id::text AND m2.trial_used = true)
+      )`);
+    }
+
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    params.push(limit);
+    const limitRef = `$${params.length}`;
+
+    const result = await query(
+      `SELECT
+         u.id, u.email, u.name, u.role, u.created_at,
+         s.id AS subscription_id, s.plan_id, s.status AS subscription_status,
+         s.is_trial, s.current_period_start, s.current_period_end, s.auto_renew,
+         p.name AS plan_name, p.price_rwf, p.max_apps, p.max_databases,
+         p.storage_gb, p.vcpu_limit, p.ram_mb, p.custom_domains_allowed,
+         m.trial_used,
+         (SELECT COUNT(*)::int FROM cloud_deployments d WHERE d.user_id = u.id::text AND d.status <> 'deleted') AS deployment_count,
+         (SELECT COUNT(*)::int FROM cloud_databases db WHERE db.user_id = u.id::text AND db.status <> 'deleted') AS database_count,
+         (SELECT COUNT(*)::int FROM cloud_domains dm WHERE dm.user_id = u.id::text) AS domain_count
+       FROM users u
+       LEFT JOIN LATERAL (
+         SELECT cs.* FROM cloud_subscriptions cs
+         WHERE cs.user_id = u.id::text
+         ORDER BY (CASE WHEN cs.status IN ('active', 'trialing') THEN 0 ELSE 1 END), cs.created_at DESC
+         LIMIT 1
+       ) s ON true
+       LEFT JOIN cloud_plans p ON s.plan_id = p.id
+       LEFT JOIN cloud_user_meta m ON m.user_id = u.id::text
+       ${where}
+       ORDER BY u.created_at DESC
+       LIMIT ${limitRef}`,
+      params
+    );
+
+    const users = result.rows.map((r: any) => ({
+      id: r.id,
+      email: r.email,
+      name: r.name,
+      role: r.role,
+      createdAt: r.created_at,
+      trialUsed: Boolean(r.trial_used),
+      subscription: r.subscription_id
+        ? {
+            id: r.subscription_id,
+            planId: r.plan_id,
+            planName: r.plan_name,
+            status: r.subscription_status,
+            isTrial: Boolean(r.is_trial),
+            priceRwf: Number(r.price_rwf || 0),
+            maxApps: r.max_apps === null ? null : Number(r.max_apps),
+            maxDatabases: r.max_databases === null ? null : Number(r.max_databases),
+            storageGb: r.storage_gb === null ? null : Number(r.storage_gb),
+            vcpuLimit: r.vcpu_limit === null ? null : Number(r.vcpu_limit),
+            ramMb: r.ram_mb === null ? null : Number(r.ram_mb),
+            customDomainsAllowed: r.custom_domains_allowed === null ? null : Number(r.custom_domains_allowed),
+            autoRenew: Boolean(r.auto_renew),
+            currentPeriodStart: r.current_period_start,
+            currentPeriodEnd: r.current_period_end
+          }
+        : null,
+      usage: {
+        deployments: Number(r.deployment_count || 0),
+        databases: Number(r.database_count || 0),
+        domains: Number(r.domain_count || 0)
+      }
+    }));
+
+    return res.json({ success: true, users, count: users.length, filter });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * Change a hosting customer's plan (Admin override, no wallet charge).
+ * Body: { planId?: string, months?: number, status?: string }
+ */
+cloudRouter.put('/admin/users/:userId/plan', authenticateToken, requireStaffRole, async (req, res) => {
+  try {
+    const userId = String(req.params.userId);
+    const { planId, months = 1, status } = req.body || {};
+
+    const userRes = await query('SELECT id, email, name FROM users WHERE id::text = $1', [userId]);
+    if (userRes.rowCount === 0) {
+      return res.status(404).json({ success: false, error: 'User not found.' });
+    }
+
+    if (planId) {
+      const planRes = await query('SELECT * FROM cloud_plans WHERE id = $1', [planId]);
+      if (planRes.rowCount === 0) {
+        return res.status(404).json({ success: false, error: 'Hosting plan not found.' });
+      }
+      const plan = planRes.rows[0];
+      const isTrial = Boolean(plan.is_trial);
+      const durationDays = isTrial
+        ? Math.max(1, Number(plan.trial_duration_days) || 60)
+        : Math.max(1, Math.round(Number(months) || 1)) * 30;
+      const periodEnd = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000).toISOString();
+      const subId = 'csub-' + crypto.randomUUID();
+
+      await query(
+        "UPDATE cloud_subscriptions SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND status IN ('active', 'trialing')",
+        [userId]
+      );
+
+      const inserted = await query(
+        `INSERT INTO cloud_subscriptions (
+          id, user_id, plan_id, status, is_trial, current_period_start, current_period_end, auto_renew
+        ) VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP, $6, true) RETURNING *`,
+        [subId, userId, plan.id, isTrial ? 'trialing' : 'active', isTrial, periodEnd]
+      );
+
+      return res.json({
+        success: true,
+        message: `Hosting plan updated to ${plan.name}${isTrial ? ' (trial)' : ` for ${Math.max(1, Math.round(Number(months) || 1))} month(s)`}.`,
+        subscription: inserted.rows[0]
+      });
+    }
+
+    if (status) {
+      const allowed = ['active', 'trialing', 'past_due', 'cancelled', 'expired', 'suspended'];
+      if (!allowed.includes(String(status))) {
+        return res.status(400).json({ success: false, error: `Invalid status. Allowed: ${allowed.join(', ')}` });
+      }
+      const updated = await query(
+        `UPDATE cloud_subscriptions
+         SET status = $1, updated_at = CURRENT_TIMESTAMP
+         WHERE id = (
+           SELECT id FROM cloud_subscriptions
+           WHERE user_id = $2 AND status IN ('active', 'trialing')
+           ORDER BY created_at DESC LIMIT 1
+         ) RETURNING *`,
+        [status, userId]
+      );
+      if (updated.rowCount === 0) {
+        return res.status(404).json({ success: false, error: 'This user has no active hosting subscription.' });
+      }
+      return res.json({ success: true, message: `Subscription marked as ${status}.`, subscription: updated.rows[0] });
+    }
+
+    return res.status(400).json({ success: false, error: 'Provide a planId or a status to update.' });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * Cancel a customer's hosting plan (Admin only).
+ */
+cloudRouter.delete('/admin/users/:userId/plan', authenticateToken, requireStaffRole, async (req, res) => {
+  try {
+    const userId = String(req.params.userId);
+    const updated = await query(
+      `UPDATE cloud_subscriptions
+       SET status = 'cancelled', auto_renew = false, cancelled_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+       WHERE user_id = $1 AND status IN ('active', 'trialing')
+       RETURNING *`,
+      [userId]
+    );
+    return res.json({
+      success: true,
+      message: updated.rowCount > 0 ? 'Hosting plan cancelled.' : 'No active hosting plan to cancel.',
+      cancelled: updated.rowCount
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
   }

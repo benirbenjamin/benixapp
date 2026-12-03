@@ -1683,7 +1683,7 @@ export const VideosPage: React.FC<{ initialTab?: 'videos' | 'shorts' }> = ({ ini
 
               {/* Google AdSense Banner below description */}
               <div className="pt-2">
-                <GoogleAdSense slot="8392017482" format="auto" />
+                <GoogleAdSense slot={ADS_CONFIG.SLOTS.VIDEO_WATCH_BANNER} format="auto" />
               </div>
 
               {/* YouTube-Style Threaded Comments & Live Replies with Multilingual Moderation */}

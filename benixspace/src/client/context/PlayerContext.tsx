@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import type { Station } from '../services/mediaService';
+import { toPlayableAudioStreamUrl } from '../utils/streamUrl';
 
 export interface ActivePipMedia {
   type: 'tv' | 'video' | 'short';
@@ -160,6 +161,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [isTvPlaying, activeTvStation, adSettings.tvDelaySec, adSettings.tvIntervalSec]);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const currentStationRef = useRef<Station | null>(null);
+  const executeAudioPlayRef = useRef<(station: Station) => void>(() => {});
+  const reconnectAttemptsRef = useRef(0);
 
   // Initialize background HTML5 audio element
   useEffect(() => {
@@ -179,6 +183,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setIsLoading(false);
       setIsBuffering(false);
       setError(null);
+      reconnectAttemptsRef.current = 0;
     };
     const handlePause = () => setIsPlaying(false);
     const handleError = (e: any) => {
@@ -186,6 +191,25 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setIsLoading(false);
       setIsBuffering(false);
       setIsPlaying(false);
+
+      // Long radio sessions are relayed through /api/radio/stream. Streaming
+      // responses may be closed by the host after a while, so transparently
+      // re-open the stream instead of stopping playback.
+      const src = audioRef.current?.src || '';
+      const isProxied = src.includes('/api/radio/stream');
+      if (isProxied && currentStationRef.current && reconnectAttemptsRef.current < 5) {
+        reconnectAttemptsRef.current += 1;
+        setError(null);
+        setIsLoading(true);
+        const stationToReplay = currentStationRef.current;
+        setTimeout(() => {
+          if (currentStationRef.current?.id === stationToReplay.id) {
+            executeAudioPlayRef.current(stationToReplay);
+          }
+        }, 1500);
+        return;
+      }
+
       setError('Live stream temporarily unavailable. Reconnecting...');
     };
 
@@ -218,6 +242,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setError(null);
     setIsLoading(true);
     setIsBuffering(false);
+    currentStationRef.current = station;
     setCurrentStation(station);
 
     let streamUrl = (station.stream_url || station.streamUrl || '').trim();
@@ -230,6 +255,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     // Cache busting
     streamUrl = streamUrl.includes('?') ? `${streamUrl}&_t=${Date.now()}` : `${streamUrl}?_t=${Date.now()}`;
+
+    // Relay plain-HTTP streams over HTTPS to avoid mixed-content blocking.
+    streamUrl = toPlayableAudioStreamUrl(streamUrl);
 
     audioRef.current.src = streamUrl;
     audioRef.current.load();
@@ -253,6 +281,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
     }
   };
+
+  // Keep the latest playback routine available to the reconnect error handler.
+  executeAudioPlayRef.current = executeAudioPlay;
 
   // User requests to play a station -> triggers Radio Ad modal first (with 4-minute throttle)
   const playStation = (station: Station) => {
@@ -321,6 +352,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       audioRef.current.pause();
       audioRef.current.src = '';
     }
+    currentStationRef.current = null;
+    reconnectAttemptsRef.current = 0;
     setIsPlaying(false);
     setIsLoading(false);
     setError(null);

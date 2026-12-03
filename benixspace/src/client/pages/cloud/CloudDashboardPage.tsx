@@ -186,6 +186,7 @@ export const CloudDashboardPage: React.FC = () => {
   const [dbName, setDbName] = useState('');
   const [dbUser, setDbUser] = useState('');
   const [dbEngine, setDbEngine] = useState<'postgres' | 'mysql' | 'mariadb'>('postgres');
+  const [platformStatus, setPlatformStatus] = useState<any>(null);
   const [creatingDb, setCreatingDb] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
   const [showDbPassword, setShowDbPassword] = useState<Record<string, boolean>>({});
@@ -231,6 +232,16 @@ export const CloudDashboardPage: React.FC = () => {
           setGithubAccount(ghRes.account);
         } else {
           setGithubAccount(null);
+        }
+      } catch {}
+
+      try {
+        const statusRes = await fetch('/api/cloud/platform-status').then((r) => r.json());
+        if (statusRes && statusRes.success) {
+          setPlatformStatus(statusRes);
+          if (!statusRes.runtime?.database?.mysql) {
+            setDbEngine((prev) => (prev === 'mysql' || prev === 'mariadb' ? 'postgres' : prev));
+          }
         }
       } catch {}
     } catch (err) {
@@ -3765,9 +3776,18 @@ export const CloudDashboardPage: React.FC = () => {
                   className="w-full px-3 py-2.5 bg-black/40 border border-white/10 rounded-xl text-xs text-white"
                 >
                   <option value="postgres">PostgreSQL 16 (AWS Cloud - Neon Serverless)</option>
-                  <option value="mysql">MySQL 8.0</option>
-                  <option value="mariadb">MariaDB 11</option>
+                  <option value="mysql" disabled={platformStatus ? !platformStatus.runtime?.database?.mysql : false}>
+                    MySQL 8.0{platformStatus && !platformStatus.runtime?.database?.mysql ? ' (VPS only)' : ''}
+                  </option>
+                  <option value="mariadb" disabled={platformStatus ? !platformStatus.runtime?.database?.mariadb : false}>
+                    MariaDB 11{platformStatus && !platformStatus.runtime?.database?.mariadb ? ' (VPS only)' : ''}
+                  </option>
                 </select>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  {platformStatus && !platformStatus.runtime?.database?.mysql
+                    ? 'MySQL/MariaDB is unavailable on Vercel serverless hosting. PostgreSQL is provisioned as an isolated schema in your platform database.'
+                    : 'PostgreSQL is provisioned in your platform database. MySQL/MariaDB runs on a connected VPS node.'}
+                </p>
               </div>
 
               <div>

@@ -1,11 +1,12 @@
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
+import { Readable } from 'stream';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { query, withTransaction } from './db/db';
+import { query, withTransaction, hasValidDbConfig } from './db/db';
 import {
   generateToken,
   comparePassword,
@@ -30,6 +31,7 @@ import { checkInappropriateLanguage, checkContactModeration } from './utils/mode
 import realVideosData from '../client/config/realVideos.json';
 import { cloudRouter, renderDeploymentRawAppHandler, serveDeploymentAssetHandler } from './routes/cloudRoutes';
 import { initCloudDb } from './db/initCloudDb';
+import { getRuntimeProfile } from './utils/runtime';
 import { benixPayRouter } from './routes/benixPayRoutes';
 import { userPaymentRouter } from './routes/userPaymentRoutes';
 
@@ -222,7 +224,7 @@ app.use(async (req, res, next) => {
         const rawPath = req.path;
 
         // 1. App-specific API calls: /api/* (except core /api/health and /api/cloud) or /stats or /database/*
-        const isCoreApi = rawPath.startsWith('/api/health') || rawPath.startsWith('/api/cloud');
+        const isCoreApi = rawPath.startsWith('/api/health') || rawPath.startsWith('/api/cloud') || rawPath.startsWith('/api/radio');
         const isAppApi =
           (rawPath.startsWith('/api/') && !isCoreApi) ||
           rawPath === '/stats' ||
@@ -322,9 +324,119 @@ app.get('/api/health', (req, res) => {
   return res.json({
     status: 'ok',
     platform: 'BenixSpace Unified API',
+    runtime: getRuntimeProfile().mode,
     uptime: process.uptime(),
     timestamp: new Date().toISOString()
   });
+});
+
+// =========================================================================
+// RADIO STREAM PROXY
+// -------------------------------------------------------------------------
+// Many radio broadcasters only expose plain HTTP streams. A page served over
+// HTTPS (benix.space) cannot load those directly: the browser blocks mixed
+// content and the <audio> element reports NotSupportedError. This endpoint
+// streams the upstream audio over HTTPS so playback works everywhere.
+// =========================================================================
+function isPrivateStreamHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.internal') || h.endsWith('.local')) return true;
+  if (h === '::1' || h === '0.0.0.0') return true;
+  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+  if (h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:')) return true;
+  return false;
+}
+
+function normalizeStreamKey(value: string): string {
+  return String(value || '')
+    .trim()
+    .split('?')[0]
+    .replace(/\/;?stream\.mp3$/i, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+app.get('/api/radio/stream', async (req, res) => {
+  const rawUrl = String(req.query.url || '').trim();
+  if (!rawUrl) {
+    return res.status(400).json({ error: 'A stream url query parameter is required.' });
+  }
+
+  let target: URL;
+  try {
+    target = new URL(rawUrl);
+  } catch {
+    return res.status(400).json({ error: 'Invalid stream URL.' });
+  }
+
+  if (!['http:', 'https:'].includes(target.protocol)) {
+    return res.status(400).json({ error: 'Only HTTP(S) streams are supported.' });
+  }
+  if (isPrivateStreamHost(target.hostname)) {
+    return res.status(400).json({ error: 'Stream host is not allowed.' });
+  }
+
+  // When the database is available, only proxy streams registered as radio
+  // stations (prevents the endpoint from becoming an open proxy).
+  if (hasValidDbConfig) {
+    try {
+      const stationRes = await query("SELECT stream_url FROM stations WHERE station_type = 'RADIO'");
+      if (stationRes.rowCount > 0) {
+        const key = normalizeStreamKey(rawUrl);
+        const allowed = stationRes.rows.some((row: any) => normalizeStreamKey(row.stream_url) === key);
+        if (!allowed) {
+          return res.status(403).json({ error: 'This stream is not registered as a radio station.' });
+        }
+      }
+    } catch {
+      // Do not fail playback because of a transient database error.
+    }
+  }
+
+  const controller = new AbortController();
+  const connectTimeout = setTimeout(() => controller.abort(), 20000);
+  let upstream: any;
+  try {
+    upstream = await fetch(target.toString(), {
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'BenixSpace-Radio-Proxy/1.0',
+        Accept: 'audio/*,application/ogg,*/*',
+        'Icy-MetaData': '0'
+      }
+    });
+  } catch {
+    clearTimeout(connectTimeout);
+    return res.status(502).json({ error: 'Unable to connect to the upstream radio stream.' });
+  }
+  clearTimeout(connectTimeout);
+
+  if (!upstream.ok || !upstream.body) {
+    return res.status(502).json({ error: `Upstream radio stream failed (${upstream.status}).` });
+  }
+
+  res.status(200);
+  res.setHeader('Content-Type', upstream.headers.get('content-type') || 'audio/mpeg');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Accept-Ranges', 'none');
+  res.setHeader('X-Accel-Buffering', 'no');
+
+  const body = Readable.fromWeb(upstream.body as any);
+  body.on('error', () => {
+    try {
+      res.end();
+    } catch {}
+  });
+  req.on('close', () => {
+    try {
+      body.destroy();
+    } catch {}
+  });
+  body.pipe(res);
 });
 
 // Initialize Benix Cloud Database Schema & Plans
@@ -7917,12 +8029,16 @@ app.get('/api/settings/public', async (req, res) => {
 // A. TV Module
 app.get('/api/modules/tv/stations', async (req, res) => {
   try {
-    let result = await query("SELECT * FROM stations WHERE station_type = 'TV' ORDER BY display_order ASC, name ASC");
-    if (result.rowCount === 0) {
-      result = await query("SELECT * FROM tv.stations ORDER BY display_order ASC, name ASC");
-    }
-    if (result.rowCount > 0) {
+    const result = await query("SELECT * FROM stations WHERE station_type = 'TV' AND is_active = true ORDER BY display_order ASC, name ASC");
+    const totalRes = await query("SELECT count(*)::int AS total FROM stations WHERE station_type = 'TV'");
+    if ((totalRes.rows[0]?.total || 0) > 0) {
+      // The stations table is authoritative: respect is_active, even if that
+      // means returning an empty list when every station is deactivated.
       return res.json({ stations: result.rows });
+    }
+    const fallback = await query("SELECT * FROM tv.stations ORDER BY display_order ASC, name ASC");
+    if (fallback.rowCount > 0) {
+      return res.json({ stations: fallback.rows });
     }
   } catch (err: any) {}
 
@@ -8107,12 +8223,16 @@ app.get('/api/modules/tv/videos', async (req, res) => {
 // B. Radio Module
 app.get('/api/modules/radio/stations', async (req, res) => {
   try {
-    let result = await query("SELECT * FROM stations WHERE station_type = 'RADIO' ORDER BY display_order ASC, name ASC");
-    if (result.rowCount === 0) {
-      result = await query("SELECT * FROM radio.radio_stations ORDER BY is_default DESC, name ASC");
-    }
-    if (result.rowCount > 0) {
+    const result = await query("SELECT * FROM stations WHERE station_type = 'RADIO' AND is_active = true ORDER BY display_order ASC, name ASC");
+    const totalRes = await query("SELECT count(*)::int AS total FROM stations WHERE station_type = 'RADIO'");
+    if ((totalRes.rows[0]?.total || 0) > 0) {
+      // The stations table is authoritative: respect is_active, even if that
+      // means returning an empty list when every station is deactivated.
       return res.json({ stations: result.rows });
+    }
+    const fallback = await query("SELECT * FROM radio.radio_stations ORDER BY is_default DESC, name ASC");
+    if (fallback.rowCount > 0) {
+      return res.json({ stations: fallback.rows });
     }
   } catch (err: any) {}
 
@@ -11083,6 +11203,28 @@ app.get('/api/stations', async (req, res) => {
 });
 
 // Station Management: Create station
+async function ensureUniqueStationSlug(base: string, excludeId?: string): Promise<string> {
+  const normalized =
+    (base || 'station')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)+/g, '') || 'station';
+
+  let candidate = normalized;
+  for (let suffix = 2; suffix < 100; suffix++) {
+    const existing = excludeId
+      ? await query('SELECT id FROM stations WHERE slug = $1 AND id <> $2 LIMIT 1', [candidate, excludeId])
+      : await query('SELECT id FROM stations WHERE slug = $1 LIMIT 1', [candidate]);
+    if (existing.rowCount === 0) return candidate;
+    candidate = `${normalized}-${suffix}`;
+  }
+  return `${normalized}-${Date.now().toString(36)}`;
+}
+
+function isUniqueViolation(err: any): boolean {
+  return err?.code === '23505' || /duplicate key value violates unique constraint/i.test(String(err?.message || ''));
+}
+
 app.post('/api/admin/stations', authenticateToken, requireAdminRole, async (req, res) => {
   try {
     const {
@@ -11106,7 +11248,21 @@ app.post('/api/admin/stations', authenticateToken, requireAdminRole, async (req,
       return res.status(400).json({ error: 'Station Name and Stream URL are required.' });
     }
 
-    const generatedSlug = (slug || name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '');
+    const cleanName = String(name).trim();
+    const cleanStreamUrl = String(stream_url).trim();
+
+    // Guard against re-adding a station whose stream is already registered.
+    const duplicate = await query(
+      'SELECT id, name FROM stations WHERE stream_url = $1 LIMIT 1',
+      [cleanStreamUrl]
+    );
+    if (duplicate.rowCount > 0) {
+      return res.status(409).json({
+        error: `A station with this stream URL already exists${duplicate.rows[0].name ? ` (${duplicate.rows[0].name})` : ''}. Edit the existing station or use a different stream URL.`
+      });
+    }
+
+    const generatedSlug = await ensureUniqueStationSlug(slug || cleanName);
     const id = `st_${Date.now()}_${Math.random().toString(36).substring(7)}`;
     const normalizedCountry = normalizeStationCountry(country, location || 'Kigali, Rwanda');
 
@@ -11116,11 +11272,11 @@ app.post('/api/admin/stations', authenticateToken, requireAdminRole, async (req,
       RETURNING *
     `, [
       id,
-      name,
+      cleanName,
       generatedSlug,
       description || '',
       logo_url || '/logo.png',
-      stream_url,
+      cleanStreamUrl,
       stream_type || (station_type === 'TV' ? 'HLS' : 'AUDIO'),
       station_type || 'RADIO',
       location || 'Kigali, Rwanda',
@@ -11134,6 +11290,11 @@ app.post('/api/admin/stations', authenticateToken, requireAdminRole, async (req,
 
     return res.status(201).json({ station: resDb.rows[0] });
   } catch (err: any) {
+    if (isUniqueViolation(err)) {
+      return res.status(409).json({
+        error: 'A station with this slug already exists. Please choose a different station name or edit the existing station.'
+      });
+    }
     return res.status(500).json({ error: err.message });
   }
 });
@@ -11161,6 +11322,24 @@ app.patch('/api/admin/stations/:id', authenticateToken, requireAdminRole, async 
 
     const normalizedCountry = country !== undefined ? normalizeStationCountry(country, location) : undefined;
 
+    if (stream_url) {
+      const duplicate = await query(
+        'SELECT id, name FROM stations WHERE stream_url = $1 AND id <> $2 LIMIT 1',
+        [String(stream_url).trim(), id]
+      );
+      if (duplicate.rowCount > 0) {
+        return res.status(409).json({
+          error: `Another station already uses this stream URL${duplicate.rows[0].name ? ` (${duplicate.rows[0].name})` : ''}. Please use a different stream URL.`
+        });
+      }
+    }
+
+    // Keep the slug unique when it is explicitly changed.
+    const nextSlug =
+      slug !== undefined && slug !== null && String(slug).trim() !== ''
+        ? await ensureUniqueStationSlug(String(slug), id)
+        : undefined;
+
     const resDb = await query(`
       UPDATE stations SET
         name = COALESCE($1, name),
@@ -11182,7 +11361,7 @@ app.patch('/api/admin/stations/:id', authenticateToken, requireAdminRole, async 
       RETURNING *
     `, [
       name,
-      slug,
+      nextSlug,
       description,
       logo_url,
       stream_url,
@@ -11204,6 +11383,11 @@ app.patch('/api/admin/stations/:id', authenticateToken, requireAdminRole, async 
 
     return res.json({ station: resDb.rows[0] });
   } catch (err: any) {
+    if (isUniqueViolation(err)) {
+      return res.status(409).json({
+        error: 'Another station already uses this name or slug. Please choose a different station name.'
+      });
+    }
     return res.status(500).json({ error: err.message });
   }
 });

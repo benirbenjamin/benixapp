@@ -1,4 +1,4 @@
-import { query } from './db';
+import { query, hasValidDbConfig } from './db';
 
 export const INITIAL_CLOUD_PLANS = [
   {
@@ -354,6 +354,11 @@ const DDL_STATEMENTS = [
 ];
 
 export async function initCloudDb(): Promise<void> {
+  if (!hasValidDbConfig) {
+    console.warn('☁️ [Benix Cloud] Skipping schema init: DATABASE_URL is not configured.');
+    return;
+  }
+
   try {
     // 1. Execute each DDL statement individually to avoid multi-command prepared statement error
     for (const stmt of DDL_STATEMENTS) {

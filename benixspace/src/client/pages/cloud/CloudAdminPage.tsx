@@ -17,16 +17,27 @@ import {
   Layers,
   Edit2,
   Sliders,
-  DollarSign
+  DollarSign,
+  Users,
+  Search,
+  Wifi,
+  Save
 } from 'lucide-react';
 import { getAuthToken } from '../../services/api';
 
 export const CloudAdminPage: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'deposits' | 'servers' | 'plans'>('deposits');
+  const [activeTab, setActiveTab] = useState<'users' | 'deposits' | 'servers' | 'plans'>('users');
   const [loading, setLoading] = useState(true);
   const [pendingDeposits, setPendingDeposits] = useState<any[]>([]);
   const [servers, setServers] = useState<any[]>([]);
   const [plans, setPlans] = useState<any[]>([]);
+  const [hostingUsers, setHostingUsers] = useState<any[]>([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [userPlanDrafts, setUserPlanDrafts] = useState<Record<string, string>>({});
+  const [savingUserId, setSavingUserId] = useState<string | null>(null);
+  const [testingServerId, setTestingServerId] = useState<string | null>(null);
+  const [platformStatus, setPlatformStatus] = useState<any>(null);
 
   const [viewingProofUrl, setViewingProofUrl] = useState<string | null>(null);
 
@@ -95,18 +106,64 @@ export const CloudAdminPage: React.FC = () => {
     }
   };
 
+  const fetchHostingUsers = async (search = userSearch) => {
+    setUsersLoading(true);
+    try {
+      const headers = { Authorization: `Bearer ${getAuthToken()}` };
+      const qs = new URLSearchParams({ filter: 'hosting', limit: '200' });
+      if (search.trim()) qs.set('search', search.trim());
+      const res = await fetch(`/api/cloud/admin/users?${qs.toString()}`, { headers });
+      const json = await res.json();
+      if (json.success) {
+        const list = json.users || [];
+        setHostingUsers(list);
+        setUserPlanDrafts((prev) => {
+          const next = { ...prev };
+          for (const u of list) {
+            if (!(u.id in next)) next[u.id] = u.subscription?.planId || '';
+          }
+          return next;
+        });
+      } else if (json.error) {
+        console.warn('Failed to load hosting users:', json.error);
+      }
+    } catch (err: any) {
+      console.warn('Error fetching hosting users:', err.message);
+    } finally {
+      setUsersLoading(false);
+    }
+  };
+
   const fetchAdminData = async () => {
     try {
       const headers = { Authorization: `Bearer ${getAuthToken()}` };
-      const [depRes, srvRes, plansRes] = await Promise.all([
+      const [depRes, srvRes, plansRes, usersRes, statusRes] = await Promise.all([
         fetch('/api/cloud/admin/deposits/pending', { headers }).then((r) => r.json()),
         fetch('/api/cloud/admin/servers', { headers }).then((r) => r.json()),
-        fetch('/api/cloud/plans').then((r) => r.json())
+        fetch('/api/cloud/plans').then((r) => r.json()),
+        fetch('/api/cloud/admin/users?filter=hosting&limit=200', { headers })
+          .then((r) => r.json())
+          .catch(() => ({ success: false })),
+        fetch('/api/cloud/platform-status')
+          .then((r) => r.json())
+          .catch(() => null)
       ]);
 
       if (depRes.success) setPendingDeposits(depRes.deposits || []);
       if (srvRes.success) setServers(srvRes.servers || []);
       if (plansRes.success) setPlans(plansRes.plans || []);
+      if (usersRes.success) {
+        const list = usersRes.users || [];
+        setHostingUsers(list);
+        setUserPlanDrafts((prev) => {
+          const next = { ...prev };
+          for (const u of list) {
+            if (!(u.id in next)) next[u.id] = u.subscription?.planId || '';
+          }
+          return next;
+        });
+      }
+      if (statusRes && statusRes.success) setPlatformStatus(statusRes);
     } catch (err) {
       console.warn('Error fetching admin cloud data:', err);
     } finally {
@@ -249,6 +306,88 @@ export const CloudAdminPage: React.FC = () => {
     }
   };
 
+  const handleUpdateUserPlan = async (userId: string) => {
+    const planId = userPlanDrafts[userId];
+    if (!planId) {
+      alert('Please select a hosting plan first.');
+      return;
+    }
+    setSavingUserId(userId);
+    try {
+      const res = await fetch(`/api/cloud/admin/users/${userId}/plan`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${getAuthToken()}`
+        },
+        body: JSON.stringify({ planId, months: 1 })
+      });
+      const json = await res.json();
+      if (json.success) {
+        await fetchHostingUsers();
+      } else {
+        alert(json.error || 'Failed to update hosting plan.');
+      }
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setSavingUserId(null);
+    }
+  };
+
+  const handleCancelUserPlan = async (userId: string, name: string) => {
+    if (!window.confirm(`Cancel hosting access for ${name}? Existing apps and databases are preserved, but the user will no longer have a plan.`)) {
+      return;
+    }
+    setSavingUserId(userId);
+    try {
+      const res = await fetch(`/api/cloud/admin/users/${userId}/plan`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${getAuthToken()}` }
+      });
+      const json = await res.json();
+      if (json.success) {
+        await fetchHostingUsers();
+      } else {
+        alert(json.error || 'Failed to cancel hosting plan.');
+      }
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setSavingUserId(null);
+    }
+  };
+
+  const handleTestServer = async (serverId: string) => {
+    setTestingServerId(serverId);
+    try {
+      const res = await fetch(`/api/cloud/admin/servers/${serverId}/test`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${getAuthToken()}` }
+      });
+      const json = await res.json();
+      alert(json.message || (json.success ? 'Server connection successful.' : 'Server connection failed.'));
+      await fetchAdminData();
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setTestingServerId(null);
+    }
+  };
+
+  const formatPeriodEnd = (value: string | null | undefined) => {
+    if (!value) return '—';
+    try {
+      return new Date(value).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    } catch {
+      return '—';
+    }
+  };
+
+  const runtimeMode = platformStatus?.runtime?.mode;
+  const databaseCaps = platformStatus?.runtime?.database;
+  const hostingCaps = platformStatus?.hosting;
+
   return (
     <AdminLayout>
       <div className="p-4 sm:p-8 max-w-7xl mx-auto w-full space-y-6">
@@ -279,8 +418,54 @@ export const CloudAdminPage: React.FC = () => {
           </div>
         </div>
 
+        {/* RUNTIME / HOSTING CAPABILITY BANNER */}
+        {platformStatus && (
+          <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span
+                className={`px-2.5 py-0.5 rounded-full font-bold ${
+                  runtimeMode === 'vercel'
+                    ? 'bg-black text-white border border-white/20'
+                    : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
+                }`}
+              >
+                {runtimeMode === 'vercel' ? 'Vercel Serverless' : 'VPS / Self-Hosted'}
+              </span>
+              <span className="text-slate-400">
+                PostgreSQL:{' '}
+                <strong className={databaseCaps?.postgres ? 'text-emerald-400' : 'text-rose-400'}>
+                  {databaseCaps?.postgres ? 'Available' : 'Unavailable'}
+                </strong>
+                {' • '}MySQL/MariaDB:{' '}
+                <strong className={databaseCaps?.mysql ? 'text-emerald-400' : 'text-slate-500'}>
+                  {databaseCaps?.mysql ? 'Available' : 'Unavailable on Vercel'}
+                </strong>
+                {' • '}Connected VPS:{' '}
+                <strong className={hostingCaps?.connectedServers ? 'text-emerald-400' : 'text-amber-400'}>
+                  {hostingCaps?.connectedServers ?? 0}
+                </strong>
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-500 max-w-xl">
+              {runtimeMode === 'vercel'
+                ? 'On Vercel, customer sites are served through the edge static proxy and PostgreSQL schemas live in the platform database. Connect a VPS to enable MySQL and Node containers.'
+                : 'Customer apps and MySQL/MariaDB databases run on connected VPS nodes. PostgreSQL databases are isolated schemas inside the platform database.'}
+            </div>
+          </div>
+        )}
+
         {/* Tabs */}
         <div className="border-b border-slate-800 flex items-center gap-2 overflow-x-auto">
+        <button
+          onClick={() => setActiveTab('users')}
+          className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 ${
+            activeTab === 'users' ? 'border-emerald-500 text-white' : 'border-transparent text-slate-400'
+          }`}
+        >
+          <Users className="w-3.5 h-3.5 text-emerald-400" />
+          <span>Hosting Users ({hostingUsers.length})</span>
+        </button>
+
         <button
           onClick={() => setActiveTab('deposits')}
           className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 ${
@@ -313,6 +498,142 @@ export const CloudAdminPage: React.FC = () => {
       </div>
 
       <main className="flex-1 p-4 sm:p-8 max-w-7xl mx-auto w-full">
+        {/* HOSTING USERS TAB */}
+        {activeTab === 'users' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-white">Hosting Customers</h3>
+                <p className="text-xs text-slate-400">
+                  Assign or change plans, extend subscriptions, and cancel hosting access for your customers.
+                </p>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  fetchHostingUsers(userSearch);
+                }}
+                className="flex items-center gap-2"
+              >
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="Search name, email, or user ID"
+                    className="pl-9 pr-3 py-2 bg-black/40 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500 w-64"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={usersLoading}
+                  className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 font-bold border border-slate-700 disabled:opacity-50"
+                >
+                  {usersLoading ? 'Searching...' : 'Search'}
+                </button>
+              </form>
+            </div>
+
+            {hostingUsers.length === 0 ? (
+              <div className="bg-white/[0.02] border border-white/10 rounded-2xl p-12 text-center text-xs text-slate-500">
+                No hosting customers found. Users appear here after they start a trial, subscribe to a plan, or deploy an app.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {hostingUsers.map((u: any) => {
+                  const sub = u.subscription;
+                  const draft = userPlanDrafts[u.id] ?? '';
+                  return (
+                    <div key={u.id} className="bg-white/[0.02] border border-white/10 rounded-2xl p-5">
+                      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h4 className="font-bold text-sm text-white">{u.name}</h4>
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/5 border border-white/10 text-slate-400 font-semibold uppercase">
+                              {u.role}
+                            </span>
+                            {sub?.isTrial && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-500/10 border border-purple-500/30 text-purple-400 font-bold uppercase">
+                                Trial
+                              </span>
+                            )}
+                            {sub?.status && (
+                              <span
+                                className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase border ${
+                                  sub.status === 'active'
+                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                                    : sub.status === 'trialing'
+                                      ? 'bg-sky-500/10 border-sky-500/30 text-sky-400'
+                                      : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                                }`}
+                              >
+                                {sub.status}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-400 mt-0.5">
+                            {u.email} • User ID: <span className="font-mono">{u.id}</span>
+                          </div>
+                          <div className="text-xs text-slate-400 mt-2">
+                            Plan: <strong className="text-white">{sub?.planName || 'No active plan'}</strong>
+                            {' • '}Apps: <strong className="text-white">{u.usage?.deployments ?? 0}</strong>
+                            {' • '}Databases: <strong className="text-white">{u.usage?.databases ?? 0}</strong>
+                            {' • '}Domains: <strong className="text-white">{u.usage?.domains ?? 0}</strong>
+                            {' • '}Ends: <strong className="text-white">{formatPeriodEnd(sub?.currentPeriodEnd)}</strong>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <select
+                            value={draft}
+                            onChange={(e) =>
+                              setUserPlanDrafts((prev) => ({ ...prev, [u.id]: e.target.value }))
+                            }
+                            className="px-3 py-2 bg-black/40 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
+                          >
+                            <option value="">Select plan...</option>
+                            {plans.map((p: any) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name}
+                                {Number(p.price_rwf) === 0
+                                  ? ' (Free)'
+                                  : ` — ${Number(p.price_rwf).toLocaleString()} RWF/mo`}
+                              </option>
+                            ))}
+                          </select>
+
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateUserPlan(u.id)}
+                            disabled={savingUserId === u.id || !draft}
+                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            <span>{savingUserId === u.id ? 'Saving...' : 'Apply Plan'}</span>
+                          </button>
+
+                          {sub && (
+                            <button
+                              type="button"
+                              onClick={() => handleCancelUserPlan(u.id, u.name)}
+                              disabled={savingUserId === u.id}
+                              className="px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-xs font-bold border border-rose-500/20 disabled:opacity-50"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* PENDING MOMO DEPOSITS TAB */}
         {activeTab === 'deposits' && (
           <div className="space-y-6">
@@ -447,6 +768,15 @@ export const CloudAdminPage: React.FC = () => {
                       <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold">
                         ● {srv.status}
                       </span>
+                      <button
+                        onClick={() => handleTestServer(srv.id)}
+                        disabled={testingServerId === srv.id}
+                        className="px-2.5 py-1.5 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 text-[11px] font-bold flex items-center gap-1.5 disabled:opacity-50"
+                        title="Test Coolify connection"
+                      >
+                        <Wifi className={`w-3 h-3 ${testingServerId === srv.id ? 'animate-pulse' : ''}`} />
+                        <span>{testingServerId === srv.id ? 'Testing...' : 'Test'}</span>
+                      </button>
                       <button
                         onClick={() => handleDeleteServer(srv.id, srv.name)}
                         className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400"

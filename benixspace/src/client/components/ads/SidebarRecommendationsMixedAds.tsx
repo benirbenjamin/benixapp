@@ -16,6 +16,7 @@ import {
 import { SubmitAdModal } from '../modals/SubmitAdModal';
 import { WalletModal } from '../modals/WalletModal';
 import { GoogleAdSense } from './GoogleAdSense';
+import { ADS_CONFIG } from '../../config/ads';
 
 interface RecommendationItem {
   id: string;
@@ -287,7 +288,7 @@ export const SidebarRecommendationsMixedAds: React.FC<Props> = ({
               {index === 2 && (
                 <div className="p-2.5 rounded-2xl bg-black/40 border border-slate-800 text-center space-y-1">
                   <span className="text-[9px] font-bold text-slate-500 uppercase tracking-widest block">Sponsored Advertisement</span>
-                  <GoogleAdSense slot="8392017482" format="rectangle" />
+                  <GoogleAdSense slot={ADS_CONFIG.SLOTS.SIDEBAR_BANNER} format="rectangle" />
                 </div>
               )}
             </React.Fragment>
