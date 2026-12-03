@@ -195,10 +195,10 @@ export const Navbar: React.FC = () => {
               {/* Global Currency Toggle (USD <-> RWF) (Visible on md+ screens; prominent in sidebar for mobile) */}
               <CurrencyToggle className="hidden md:inline-flex shrink-0" />
 
-              {/* Wallet Pill if Logged In - Redirects to /dashboard#wallet */}
+              {/* Wallet Pill if Logged In - Redirects to /wallet */}
               {user && (
                 <button
-                  onClick={() => navigate('/dashboard#wallet')}
+                  onClick={() => navigate('/wallet')}
                   className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold flex items-center gap-1.5 hover:bg-emerald-500/25 transition-all shrink-0"
                   title="View Central Wallet & Transactions"
                 >
@@ -295,7 +295,7 @@ export const Navbar: React.FC = () => {
                           <button
                             onClick={() => {
                               setIsAvatarMenuOpen(false);
-                              navigate('/dashboard#wallet');
+                              navigate('/wallet');
                             }}
                             className="text-xs font-black text-emerald-400 hover:text-emerald-300"
                           >
@@ -464,7 +464,7 @@ export const Navbar: React.FC = () => {
       <NotificationTray
         isOpen={showNotifications}
         onClose={() => setShowNotifications(false)}
-        onOpenWallet={() => navigate('/dashboard#wallet')}
+        onOpenWallet={() => navigate('/wallet')}
         onOpenVerify={() => {
           setShowNotifications(false);
           setWizardInitialTab('verify' as any);
@@ -562,7 +562,7 @@ export const Navbar: React.FC = () => {
                   <button
                     onClick={() => {
                       setIsDrawerOpen(false);
-                      navigate('/dashboard#wallet');
+                      navigate('/wallet');
                     }}
                     className="w-full p-2.5 rounded-2xl hover:bg-slate-800/80 flex items-center justify-between text-xs font-bold text-slate-200 hover:text-white transition-all text-left"
                   >
@@ -765,7 +765,7 @@ export const Navbar: React.FC = () => {
         <SubmitAdModal
           isOpen={showSubmitAd}
           onClose={() => setShowSubmitAd(false)}
-          onOpenWallet={() => navigate('/dashboard#wallet')}
+          onOpenWallet={() => navigate('/wallet')}
         />
       )}
       {wizardAppKey && (

@@ -9,6 +9,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { useCoffee } from '../../context/CoffeeContext';
+import { getAuthToken } from '../../services/api';
 
 interface CurrencyOption {
   code: string;
@@ -53,6 +54,11 @@ export const BuyCoffeeModal: React.FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successData, setSuccessData] = useState<any>(null);
   const [flwPublicKey, setFlwPublicKey] = useState<string>('');
+  const [gateway, setGateway] = useState<'pawapay' | 'flutterwave'>('pawapay');
+  const [pawaOptions, setPawaOptions] = useState<any[]>([]);
+  const [pawaCountry, setPawaCountry] = useState('');
+  const [pawaProvider, setPawaProvider] = useState('');
+  const [pawaLoading, setPawaLoading] = useState(false);
 
   useEffect(() => {
     if (isCoffeeModalOpen) {
@@ -72,6 +78,32 @@ export const BuyCoffeeModal: React.FC = () => {
         .catch(() => {});
     }
   }, [isCoffeeModalOpen, initialCups]);
+
+  useEffect(() => {
+    if (!isCoffeeModalOpen || gateway !== 'pawapay') return;
+    let cancelled = false;
+    (async () => {
+      setPawaLoading(true);
+      try {
+        const res = await fetch(`/api/payments/pawapay/options?currency=${encodeURIComponent(selectedCurrency.code)}`);
+        const data = await res.json();
+        if (cancelled) return;
+        const opts = (Array.isArray(data.options) ? data.options : []).filter((o: any) => o.supported);
+        setPawaOptions(opts);
+        if (opts.length > 0) {
+          setPawaCountry((prev) => (prev && opts.some((o: any) => o.country === prev) ? prev : opts[0].country));
+          setPawaProvider((prev) => (prev && opts.some((o: any) => o.provider === prev) ? prev : opts[0].provider));
+        }
+      } catch {
+        if (!cancelled) setPawaOptions([]);
+      } finally {
+        if (!cancelled) setPawaLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isCoffeeModalOpen, gateway, selectedCurrency.code]);
 
   const loadFlutterwaveScript = () => {
     if (window.FlutterwaveCheckout) return;
@@ -98,6 +130,94 @@ export const BuyCoffeeModal: React.FC = () => {
     return `${curr.symbol}${num.toLocaleString(undefined, { minimumFractionDigits: num % 1 === 0 ? 0 : 2 })}`;
   };
 
+  const pawaCountries = Array.from(
+    new Map<string, any>(pawaOptions.map((o: any) => [o.country, o])).values()
+  );
+  const pawaCountryOptions = pawaOptions.filter((o: any) => o.country === pawaCountry);
+  const selectedPawa = pawaCountryOptions.find((o: any) => o.provider === pawaProvider) || pawaCountryOptions[0];
+
+  const handlePawaPayCheckout = async (finalAmount: number) => {
+    if (!selectedPawa) {
+      setErrorMessage('Please choose a Mobile Money provider.');
+      setIsProcessing(false);
+      return;
+    }
+    if (!donorPhone.trim()) {
+      setErrorMessage('Please enter the Mobile Money phone number.');
+      setIsProcessing(false);
+      return;
+    }
+
+    try {
+      const token = getAuthToken();
+      const res = await fetch('/api/payments/pawapay/initialize', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          amount: finalAmount,
+          currency: selectedCurrency.code,
+          phone: donorPhone.trim(),
+          country: pawaCountry,
+          provider: pawaProvider,
+          purpose: 'coffee_donation',
+          donor_name: donorName,
+          donor_email: donorEmail,
+          message: donorMessage,
+          cups: cupsCount
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setErrorMessage(data.error || 'Could not start pawaPay payment.');
+        setIsProcessing(false);
+        return;
+      }
+
+      const poll = async (attempt = 1) => {
+        try {
+          const tokenNow = getAuthToken();
+          const r = await fetch(`/api/payments/pawapay/status?txRef=${encodeURIComponent(data.tx_ref)}`, {
+            headers: tokenNow ? { Authorization: `Bearer ${tokenNow}` } : {}
+          });
+          const d = await r.json();
+          if (d.status === 'completed') {
+            setSuccessData({
+              donor_name: donorName || 'Generous Supporter',
+              amount: finalAmount,
+              currency: selectedCurrency,
+              cups: cupsCount,
+              message: donorMessage
+            });
+            setIsProcessing(false);
+            return;
+          }
+          if (d.status === 'failed' || d.status === 'cancelled') {
+            setErrorMessage('The Mobile Money payment was not completed.');
+            setIsProcessing(false);
+            return;
+          }
+          if (attempt >= 30) {
+            setErrorMessage('Still waiting for provider confirmation. Please check again shortly.');
+            setIsProcessing(false);
+            return;
+          }
+          setTimeout(() => poll(attempt + 1), 4000);
+        } catch {
+          if (attempt < 30) setTimeout(() => poll(attempt + 1), 5000);
+          else setIsProcessing(false);
+        }
+      };
+
+      poll();
+    } catch (err: any) {
+      setErrorMessage(err.message || 'pawaPay payment failed.');
+      setIsProcessing(false);
+    }
+  };
+
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
@@ -114,6 +234,10 @@ export const BuyCoffeeModal: React.FC = () => {
     }
 
     setIsProcessing(true);
+
+    if (gateway === 'pawapay') {
+      return handlePawaPayCheckout(finalAmount);
+    }
 
     try {
       const tx_ref = `coffee_${Date.now()}_${Math.random().toString(36).substring(7)}`;
@@ -270,6 +394,84 @@ export const BuyCoffeeModal: React.FC = () => {
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Payment Gateway */}
+              <div>
+                <label className="text-xs font-bold text-slate-300 uppercase tracking-wider block mb-2">
+                  Payment Method
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setGateway('pawapay')}
+                    className={`px-3 py-2.5 rounded-xl border text-xs font-bold transition-all ${
+                      gateway === 'pawapay'
+                        ? 'bg-violet-500/20 border-violet-500 text-violet-200'
+                        : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    pawaPay Mobile Money
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGateway('flutterwave')}
+                    className={`px-3 py-2.5 rounded-xl border text-xs font-bold transition-all ${
+                      gateway === 'flutterwave'
+                        ? 'bg-blue-500/20 border-blue-500 text-blue-200'
+                        : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    Card / Flutterwave
+                  </button>
+                </div>
+
+                {gateway === 'pawapay' && (
+                  <div className="mt-3">
+                    {pawaLoading ? (
+                      <div className="text-xs text-slate-400 flex items-center gap-2">
+                        <Loader2 className="w-4 h-4 animate-spin" /> Loading pawaPay providers...
+                      </div>
+                    ) : pawaOptions.length === 0 ? (
+                      <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
+                        pawaPay has no active Mobile Money provider for {selectedCurrency.code}. Choose Flutterwave instead.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="text-[11px] font-bold text-slate-300 block mb-1">Country</label>
+                          <select
+                            value={pawaCountry}
+                            onChange={(e) => {
+                              setPawaCountry(e.target.value);
+                              const first = pawaOptions.find((o: any) => o.country === e.target.value);
+                              if (first) setPawaProvider(first.provider);
+                            }}
+                            className="w-full px-3 py-2.5 bg-white/5 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:border-violet-500"
+                          >
+                            {pawaCountries.map((o: any) => (
+                              <option key={o.country} value={o.country}>
+                                {o.country_name} (+{o.prefix})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-bold text-slate-300 block mb-1">Provider</label>
+                          <select
+                            value={pawaProvider}
+                            onChange={(e) => setPawaProvider(e.target.value)}
+                            className="w-full px-3 py-2.5 bg-white/5 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:border-violet-500"
+                          >
+                            {pawaCountryOptions.map((o: any) => (
+                              <option key={o.provider} value={o.provider}>{o.provider_name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Coffee Cups Selector */}
@@ -433,7 +635,11 @@ export const BuyCoffeeModal: React.FC = () => {
               <div className="pt-2 text-center space-y-1">
                 <div className="flex items-center justify-center gap-2 text-[11px] text-slate-400 font-medium">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Secured by Flutterwave • MTN MoMo, Airtel, Visa, Mastercard, M-Pesa</span>
+                  <span>
+                    {gateway === 'pawapay'
+                      ? 'Secured by pawaPay • MTN / Airtel Mobile Money'
+                      : 'Secured by Flutterwave • MTN MoMo, Airtel, Visa, Mastercard, M-Pesa'}
+                  </span>
                 </div>
               </div>
             </form>

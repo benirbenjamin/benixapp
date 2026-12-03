@@ -61,6 +61,7 @@ const NotFoundPage = lazyNamed(() => import('./client/pages/NotFoundPage'), 'Not
 
 // Lazy Loaded Super-App Dashboard & Modules
 const DashboardPage = lazyNamed(() => import('./client/pages/DashboardPage'), 'DashboardPage');
+const WalletPage = lazyNamed(() => import('./client/pages/WalletPage'), 'WalletPage');
 const TvPage = lazyNamed(() => import('./client/pages/modules/TvPage'), 'TvPage');
 const VideosPage = lazyNamed(() => import('./client/pages/modules/VideosPage'), 'VideosPage');
 const PostsPage = lazyNamed(() => import('./client/pages/PostsPage'), 'PostsPage');
@@ -307,6 +308,7 @@ export const App: React.FC = () => {
                                               
                                               {/* Unified Dashboard */}
                                               <Route path="/dashboard" element={<DashboardPage />} />
+                                              <Route path="/wallet" element={<WalletPage />} />
                                               <Route path="/smm" element={<Navigate to="/dashboard#smm" replace />} />
                                               <Route path="/boost" element={<Navigate to="/dashboard#smm" replace />} />
                                               <Route path="/messages" element={<MessagesPage />} />

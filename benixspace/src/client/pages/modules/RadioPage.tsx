@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { usePlayer } from '../../context/PlayerContext';
-import { fetchRadioStations, type Station } from '../../services/mediaService';
+import { fetchRadioStations, deriveStationCountry, type Station } from '../../services/mediaService';
 import { AppAccessWizardModal } from '../../components/modals/AppAccessWizardModal';
 import { CompanionAdBanner } from '../../components/ads/CompanionAdBanner';
 import { SeoHead } from '../../components/common/SeoHead';
@@ -42,6 +42,7 @@ export const RadioPage: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedGenre, setSelectedGenre] = useState<string>('all');
+  const [selectedCountry, setSelectedCountry] = useState<string>('default');
 
   // Currently playing stream in persistent audio
   const [activeStation, setActiveStation] = useState<Station | null>(null);
@@ -61,7 +62,7 @@ export const RadioPage: React.FC = () => {
       const match = stations.find(
         (s) =>
           s.slug.toLowerCase() === targetSlug.toLowerCase() ||
-          s.id.toLowerCase() === targetSlug.toLowerCase() ||
+          String(s.id).toLowerCase() === targetSlug.toLowerCase() ||
           s.name.toLowerCase().includes(targetSlug.toLowerCase())
       );
       if (match) {
@@ -113,7 +114,25 @@ export const RadioPage: React.FC = () => {
     }
   };
 
+  const countryOptions = useMemo(() => {
+    const set = new Set(stations.map((s) => deriveStationCountry(s.country, s.location)));
+    const priority = ['Rwanda', 'United States'];
+    return Array.from(set).sort((a, b) => {
+      const ai = priority.indexOf(a);
+      const bi = priority.indexOf(b);
+      if (ai !== -1 || bi !== -1) return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+      return a.localeCompare(b);
+    });
+  }, [stations]);
+
   const filteredStations = stations.filter((st) => {
+    const stationCountry = deriveStationCountry(st.country, st.location);
+    if (selectedCountry === 'default') {
+      if (stationCountry !== 'Rwanda' && stationCountry !== 'United States') return false;
+    } else if (selectedCountry !== 'all' && stationCountry !== selectedCountry) {
+      return false;
+    }
+
     const matchesSearch =
       st.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (st.frequency && st.frequency.toLowerCase().includes(searchQuery.toLowerCase())) ||
@@ -294,16 +313,33 @@ export const RadioPage: React.FC = () => {
             ))}
           </div>
 
-          {/* Search Bar */}
-          <div className="relative w-full md:w-72">
-            <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Search by name, FM or city..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-[#131926] border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-500 transition-all"
-            />
+          {/* Country + Search */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto">
+            <div className="relative w-full sm:w-56">
+              <Globe className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <select
+                value={selectedCountry}
+                onChange={(e) => setSelectedCountry(e.target.value)}
+                className="w-full pl-10 pr-3 py-2.5 rounded-2xl bg-[#131926] border border-slate-800 text-xs text-white focus:outline-none focus:border-purple-500 transition-all appearance-none"
+              >
+                <option value="default">Rwanda &amp; US (Default)</option>
+                <option value="all">All Countries</option>
+                {countryOptions.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="relative w-full md:w-72">
+              <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search by name, FM or city..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-[#131926] border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-500 transition-all"
+              />
+            </div>
           </div>
         </div>
 
@@ -313,7 +349,12 @@ export const RadioPage: React.FC = () => {
             <div className="flex items-center gap-2">
               <Radio className="w-5 h-5 text-purple-400" />
               <h2 className="text-xl font-extrabold text-white">
-                Live Rwandan FM Radios ({filteredStations.length})
+                {selectedCountry === 'default'
+                  ? 'Live Radios — Rwanda & US'
+                  : selectedCountry === 'all'
+                  ? 'All Live Radio Stations'
+                  : `Live Radio — ${selectedCountry}`}{' '}
+                ({filteredStations.length})
               </h2>
             </div>
             <span className="text-xs text-slate-400">

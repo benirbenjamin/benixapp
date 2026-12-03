@@ -6,6 +6,7 @@ export interface EmailOptions {
   subject: string;
   html: string;
   from?: string;
+  attachments?: Array<{ filename: string; content: string }>;
 }
 
 export class EmailService {
@@ -25,12 +26,12 @@ export class EmailService {
     if (from.includes('onboarding@resend.dev') || from.includes('onboarding')) {
       from = 'BenixSpace <noreply@benix.space>';
     }
-    const { to, subject, html } = options;
+    const { to, subject, html, attachments } = options;
 
     // 1. Try Resend API if key is configured
     if (this.resendApiKey && !this.resendApiKey.startsWith('re_mock') && this.resendApiKey.length > 5) {
       try {
-        const resendResult = await this.sendViaResend(from, to, subject, html);
+        const resendResult = await this.sendViaResend(from, to, subject, html, attachments);
         return { success: true, messageId: resendResult.id };
       } catch (err: any) {
         console.warn('Resend API dispatch failed, trying SMTP fallback:', err.message);
@@ -54,7 +55,15 @@ export class EmailService {
           from,
           to,
           subject,
-          html
+          html,
+          ...(attachments && attachments.length > 0
+            ? {
+                attachments: attachments.map((a) => ({
+                  filename: a.filename,
+                  content: Buffer.from(a.content, 'base64')
+                }))
+              }
+            : {})
         });
 
         console.log(`✅ [SMTP DISPATCH] Sent to ${to} via ${this.smtpHost} (messageId: ${info.messageId})`);
@@ -77,14 +86,18 @@ export class EmailService {
     from: string,
     to: string,
     subject: string,
-    html: string
+    html: string,
+    attachments?: Array<{ filename: string; content: string }>
   ): Promise<{ id: string }> {
     return new Promise((resolve, reject) => {
       const payload = JSON.stringify({
         from,
         to: [to],
         subject,
-        html
+        html,
+        ...(attachments && attachments.length > 0
+          ? { attachments: attachments.map((a) => ({ filename: a.filename, content: a.content })) }
+          : {})
       });
 
       const req = https.request(

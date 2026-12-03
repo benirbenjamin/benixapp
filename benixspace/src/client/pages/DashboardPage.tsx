@@ -272,8 +272,8 @@ export const DashboardPage: React.FC = () => {
                             window.location.search.includes('payment=') || 
                             window.location.search.includes('tx_ref');
     if (isWalletHash || isPaymentReturn) {
-      setActiveTab('wallet');
-      setShowWalletModal(true);
+      window.location.href = '/wallet' + window.location.search;
+      return;
     }
   }, []);
 
@@ -691,7 +691,7 @@ export const DashboardPage: React.FC = () => {
           {/* Wallet Balance & Referral Action */}
           <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
             <div
-              onClick={() => setShowWalletModal(true)}
+              onClick={() => window.location.href='/wallet'}
               className="p-3 rounded-2xl bg-[#162032] border border-slate-700/80 cursor-pointer hover:border-emerald-500/50 transition-all flex items-center gap-2.5 shadow-lg shrink-0"
             >
               <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-500/30">
@@ -871,7 +871,7 @@ export const DashboardPage: React.FC = () => {
               <div className="flex items-center gap-2">
                 <CurrencyToggle size="sm" />
                 <button
-                  onClick={() => setShowWalletModal(true)}
+                  onClick={() => window.location.href='/wallet'}
                   className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs shadow-md transition-all"
                 >
                   Open Full Wallet Controls
@@ -896,19 +896,19 @@ export const DashboardPage: React.FC = () => {
 
             <div className="pt-2 flex items-center gap-3">
               <button
-                onClick={() => setShowWalletModal(true)}
+                onClick={() => window.location.href='/wallet'}
                 className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition-all"
               >
                 Top Up Balance
               </button>
               <button
-                onClick={() => setShowWalletModal(true)}
+                onClick={() => window.location.href='/wallet'}
                 className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs border border-slate-700 transition-all"
               >
                 Transfer Funds
               </button>
               <button
-                onClick={() => setShowWalletModal(true)}
+                onClick={() => window.location.href='/wallet'}
                 className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs border border-slate-700 transition-all"
               >
                 Withdraw to MoMo / Bank
@@ -1163,7 +1163,7 @@ export const DashboardPage: React.FC = () => {
                   </span>
                 </div>
                 <button
-                  onClick={() => setShowWalletModal(true)}
+                  onClick={() => window.location.href='/wallet'}
                   className="px-4 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg transition-all active:scale-95 shrink-0"
                 >
                   Deposit Funds

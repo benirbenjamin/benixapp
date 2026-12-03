@@ -11,6 +11,7 @@ export interface Station {
   stream_type: 'HLS' | 'AUDIO' | 'MP3' | 'VIDEO';
   station_type: 'TV' | 'RADIO';
   location: string;
+  country?: string;
   frequency: string;
   accent_color: string;
   is_active: boolean;
@@ -33,10 +34,39 @@ export interface VideoItem {
 }
 
 // Full real database station list imported from backup_tv.sql
+export function deriveStationCountry(country?: string | null, location?: string | null): string {
+  const raw = String(country || '').trim();
+  if (raw) {
+    if (/^(us|u\.?s\.?a?\.?|united states( of america)?|america)$/i.test(raw)) return 'United States';
+    if (/rwanda/i.test(raw)) return 'Rwanda';
+    return raw;
+  }
+
+  const loc = String(location || '').trim();
+  if (/rwanda|kigali|musanze|huye|rubavu|nyagatare|rusizi|gikondo|nyanza|muhanga|rwamagana|karongi|nyabihu|nyamasheke|rutsiro|ngororero|burera|gaisibo|kayonza|kirehe|ngoma|bugesera|ruhango|nyaruguru|gisagara|runda/i.test(loc)) return 'Rwanda';
+  if (/america|united states|\busa\b|\bus\b|new york|washington|california|los angeles|chicago/i.test(loc)) return 'United States';
+  if (/france|paris/i.test(loc)) return 'France';
+  if (/kenya|nairobi/i.test(loc)) return 'Kenya';
+  if (/uganda|kampala/i.test(loc)) return 'Uganda';
+  if (/tanzania|dar es salaam|zanzibar/i.test(loc)) return 'Tanzania';
+  if (/nigeria|lagos|abuja/i.test(loc)) return 'Nigeria';
+  if (/united kingdom|\buk\b|london/i.test(loc)) return 'United Kingdom';
+  if (/south africa|johannesburg|cape town/i.test(loc)) return 'South Africa';
+  return loc ? loc.split(',')[0].trim() : 'Other';
+}
+
+function normalizeStationList(list: any[]): Station[] {
+  return list.map((st) => ({
+    ...st,
+    country: st.country || deriveStationCountry(st.country, st.location)
+  }));
+}
+
 export const ALL_REAL_STATIONS: Station[] = (rawStations as Station[]).map((st) => ({
   ...st,
   logo_url: st.logo_url || '/logo.png',
-  accent_color: st.accent_color || '#0284c7'
+  accent_color: st.accent_color || '#0284c7',
+  country: st.country || deriveStationCountry(st.country, st.location)
 }));
 
 export const DATABASE_TV_STATIONS: Station[] = ALL_REAL_STATIONS.filter(s => s.station_type === 'TV');
@@ -88,7 +118,7 @@ export async function fetchTvStations(): Promise<Station[]> {
   try {
     const res = await axios.get('/api/modules/tv/stations', { timeout: 8000 });
     if (res.data?.stations && Array.isArray(res.data.stations) && res.data.stations.length > 0) {
-      return res.data.stations;
+      return normalizeStationList(res.data.stations);
     }
   } catch (err) {
     console.warn('Loading TV stations from real backup dataset:', err);
@@ -100,7 +130,7 @@ export async function fetchRadioStations(): Promise<Station[]> {
   try {
     const res = await axios.get('/api/modules/radio/stations', { timeout: 8000 });
     if (res.data?.stations && Array.isArray(res.data.stations) && res.data.stations.length > 0) {
-      return res.data.stations;
+      return normalizeStationList(res.data.stations);
     }
   } catch (err) {
     console.warn('Loading Radio stations from real backup dataset:', err);

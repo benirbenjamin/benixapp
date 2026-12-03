@@ -1,16 +1,24 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { SeoHead } from '../components/common/SeoHead';
 import { AdSenseUnit } from '../components/common/AdSenseUnit';
 import { trackPageView } from '../analytics/tracker';
 import {
   Rocket, ShieldCheck, Mail, Phone, MapPin, ArrowRight,
-  Tv, Radio, Gamepad2, CreditCard, Server, Zap
+  Tv, Radio, Gamepad2, CreditCard, Server, Zap, Wallet, Gift, TrendingUp, Eye, MousePointerClick, Users
 } from 'lucide-react';
 
 export const AboutPage: React.FC = () => {
+  const [monetization, setMonetization] = useState<any>(null);
+
   useEffect(() => {
     trackPageView(window.location.href, 'about');
+    fetch('/api/public/monetization')
+      .then((r) => r.json())
+      .then((data) => {
+        if (data?.success && data.values) setMonetization(data.values);
+      })
+      .catch(() => {});
   }, []);
 
   const platforms = [
@@ -152,6 +160,104 @@ export const AboutPage: React.FC = () => {
           <div className="py-4">
             <AdSenseUnit className="w-full" />
           </div>
+
+          {/* How to make money */}
+          {monetization && (
+            <div className="rounded-3xl p-6 sm:p-10 border border-emerald-500/30 bg-[#0F141F] shadow-2xl space-y-6">
+              <div className="text-center space-y-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20 inline-flex items-center gap-1.5">
+                  <TrendingUp className="w-3.5 h-3.5" /> Live Earning Opportunities
+                </span>
+                <h2 className="text-2xl sm:text-3xl font-black text-white">How to Make Money on BenixSpace</h2>
+                <p className="text-xs sm:text-sm text-slate-400 max-w-2xl mx-auto">
+                  Every value below is pulled live from the platform database and updates automatically when administration settings change.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {[
+                  {
+                    icon: Gift,
+                    title: 'Referral Bonus',
+                    value: `${Number(monetization.referral_reward).toLocaleString()} RWF`,
+                    desc: 'Earn for each verified friend who joins with your referral link.'
+                  },
+                  {
+                    icon: Wallet,
+                    title: 'Daily Login Bonus',
+                    value: `${Number(monetization.daily_login_bonus).toLocaleString()} RWF / day`,
+                    desc: 'Claim your streak bonus directly into your central wallet.'
+                  },
+                  {
+                    icon: TrendingUp,
+                    title: 'Creator Revenue Share',
+                    value: `${monetization.creator_rev_share_pct}%`,
+                    desc: 'Your share of creator monetization, contact unlocks and messages.'
+                  },
+                  {
+                    icon: Users,
+                    title: 'Kunda Contact Unlocks',
+                    value: `${Number(monetization.contact_unlock_price).toLocaleString()} RWF`,
+                    desc: `Creators earn ${monetization.creator_rev_share_pct}% of every contact unlock.`
+                  },
+                  {
+                    icon: Eye,
+                    title: 'Story View Rewards',
+                    value: `${Number(monetization.story_view_payout).toLocaleString()} RWF`,
+                    desc: 'Paid for every unique verified story view.'
+                  },
+                  {
+                    icon: MousePointerClick,
+                    title: 'Google Ad Rewards',
+                    value: `${monetization.google_ad_view_payout} / ${monetization.google_ad_click_payout} RWF`,
+                    desc: 'Per verified Google ad view / click on monetized surfaces.'
+                  },
+                  {
+                    icon: MousePointerClick,
+                    title: 'Custom Ad Rewards',
+                    value: `${monetization.custom_ad_view_payout} / ${monetization.custom_ad_click_payout} RWF`,
+                    desc: 'Per verified custom campaign view / click.'
+                  },
+                  {
+                    icon: CreditCard,
+                    title: 'Benix Pay Merchants',
+                    value: `${monetization.benixpay_commission_pct}% commission`,
+                    desc: `Gateway pass-through: pawaPay ${monetization.benixpay_pawapay_fee_pct}%, Flutterwave ${monetization.benixpay_flutterwave_fee_pct}%.`
+                  },
+                  {
+                    icon: Users,
+                    title: 'Creator Eligibility',
+                    value: `${Number(monetization.creator_watch_hours_goal).toLocaleString()} hrs / ${Number(monetization.creator_subscribers_goal).toLocaleString()} subs`,
+                    desc: 'Watch hours and subscribers required for creator monetization.'
+                  },
+                  {
+                    icon: Wallet,
+                    title: 'Minimum Withdrawal',
+                    value: `${Number(monetization.minimum_withdrawal).toLocaleString()} RWF`,
+                    desc: 'Cash out to MTN MoMo, Airtel Money, or a bank account.'
+                  }
+                ].map((m) => {
+                  const Icon = m.icon;
+                  return (
+                    <div key={m.title} className="p-4 rounded-2xl bg-[#121824] border border-slate-800 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
+                          <Icon className="w-4 h-4" />
+                        </div>
+                        <span className="text-xs font-bold text-slate-300">{m.title}</span>
+                      </div>
+                      <div className="text-lg font-black text-white">{m.value}</div>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">{m.desc}</p>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <p className="text-center text-[10px] text-slate-500">
+                Values are live database settings. Some rewards apply only to eligible accounts and verified activity.
+              </p>
+            </div>
+          )}
 
           {/* Contact Banner */}
           <div className="text-center pt-2">

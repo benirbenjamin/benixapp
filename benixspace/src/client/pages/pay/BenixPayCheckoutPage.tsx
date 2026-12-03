@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   AlertCircle,
   XCircle,
-  ExternalLink,
   Smartphone,
   CreditCard,
   Building,
@@ -67,6 +66,8 @@ export const BenixPayCheckoutPage: React.FC = () => {
   const [paying, setPaying] = useState(false);
   const [payMessage, setPayMessage] = useState('');
   const [payError, setPayError] = useState('');
+  const [quote, setQuote] = useState<any | null>(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
 
   // pawaPay multi-country destination options
   const [pawaOptions, setPawaOptions] = useState<PawaPayOption[]>([]);
@@ -190,6 +191,30 @@ export const BenixPayCheckoutPage: React.FC = () => {
     return () => clearInterval(interval);
   }, [txnId, checkout?.status]);
 
+  // Fetch the final charge breakdown for the selected gateway.
+  useEffect(() => {
+    if (!txnId || !checkout || checkout.mode !== 'live' || checkout.status !== 'pending') return;
+
+    let cancelled = false;
+    const loadQuote = async () => {
+      setQuoteLoading(true);
+      try {
+        const res = await fetch(`/api/v1/benixpay/checkout/${txnId}/quote?gateway=${gateway}`);
+        const data = await res.json();
+        if (!cancelled && data.success) setQuote(data);
+      } catch {
+        // Keep the last quote on transient errors.
+      } finally {
+        if (!cancelled) setQuoteLoading(false);
+      }
+    };
+
+    loadQuote();
+    return () => {
+      cancelled = true;
+    };
+  }, [txnId, checkout?.mode, checkout?.status, gateway]);
+
   const handleSimulate = async (outcome: 'successful' | 'failed' | 'cancelled', reason?: string) => {
     if (!txnId) return;
     setSimulating(true);
@@ -306,6 +331,9 @@ export const BenixPayCheckoutPage: React.FC = () => {
   const isSandbox = checkout.mode === 'sandbox';
   const isCompleted = checkout.status === 'successful';
   const isFailed = checkout.status === 'failed' || checkout.status === 'cancelled';
+  const displayTotal = Number(
+    quote?.customer_pays ?? (checkout.customer_charged_amount || checkout.amount)
+  );
 
   const supportedPawaOptions = pawaOptions.filter((o) => o.supported);
   const pawaCountries = Array.from(
@@ -369,7 +397,7 @@ export const BenixPayCheckoutPage: React.FC = () => {
             <div className="text-left sm:text-right">
               <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">Total Due</span>
               <div className="text-2xl sm:text-3xl font-black text-emerald-400 font-mono">
-                {Number(checkout.customer_charged_amount || checkout.amount).toLocaleString()} {checkout.currency}
+                {displayTotal.toLocaleString()} {checkout.currency}
               </div>
             </div>
           </div>
@@ -621,6 +649,47 @@ export const BenixPayCheckoutPage: React.FC = () => {
                 </div>
               )}
 
+              {/* Fee breakdown for the selected gateway */}
+              {!isSandbox && (
+                <div className="p-3.5 rounded-2xl bg-[#0B1220] border border-slate-800 text-[11px] space-y-1.5">
+                  {quoteLoading && !quote ? (
+                    <div className="flex items-center gap-2 text-slate-400">
+                      <div className="w-3 h-3 border-2 border-violet-400/30 border-t-violet-400 rounded-full animate-spin" />
+                      <span>Calculating fees...</span>
+                    </div>
+                  ) : quote ? (
+                    <>
+                      <div className="flex justify-between text-slate-400">
+                        <span>Order amount</span>
+                        <span className="text-slate-200 font-mono">{Number(quote.order_amount).toLocaleString()} {quote.currency}</span>
+                      </div>
+                      <div className="flex justify-between text-slate-400">
+                        <span>
+                          Platform fee ({quote.platform_fee_percent}%){' '}
+                          {quote.fee_bearer === 'customer' ? 'added' : 'deducted from merchant'}
+                        </span>
+                        <span className="text-slate-200 font-mono">{Number(quote.platform_fee).toLocaleString()} {quote.currency}</span>
+                      </div>
+                      <div className="flex justify-between text-slate-400">
+                        <span>
+                          Gateway fee{' '}
+                          {quote.fee_bearer === 'customer' ? 'added' : 'deducted from merchant'}
+                        </span>
+                        <span className="text-slate-200 font-mono">{Number(quote.gateway_fee).toLocaleString()} {quote.currency}</span>
+                      </div>
+                      <div className="flex justify-between border-t border-slate-800 pt-1.5 font-bold text-white">
+                        <span>Total to pay</span>
+                        <span className="font-mono">{Number(quote.customer_pays).toLocaleString()} {quote.currency}</span>
+                      </div>
+                      <div className="flex justify-between text-emerald-400">
+                        <span>Merchant receives</span>
+                        <span className="font-mono">{Number(quote.net_to_merchant).toLocaleString()} {quote.currency}</span>
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+              )}
+
               {/* Sandbox Simulator Controls */}
               {isSandbox ? (
                 <div className="p-5 rounded-2xl bg-[#162032] border border-amber-500/30 space-y-4">
@@ -698,7 +767,7 @@ export const BenixPayCheckoutPage: React.FC = () => {
                     className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-black text-xs flex items-center justify-center gap-2 shadow-xl shadow-blue-500/20 transition-all active:scale-95 disabled:opacity-50"
                   >
                     <Lock className="w-3.5 h-3.5" />
-                    <span>{paying ? 'Initiating Secure Payment...' : `Pay ${Number(checkout.customer_charged_amount || checkout.amount).toLocaleString()} ${checkout.currency}`}</span>
+                    <span>{paying ? 'Initiating Secure Payment...' : `Pay ${displayTotal.toLocaleString()} ${checkout.currency}`}</span>
                   </button>
                 </form>
               )}

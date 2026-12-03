@@ -41,6 +41,12 @@ export const BenixPayAdminPanel: React.FC = () => {
   const [transactions, setTransactions] = useState<any[]>([]);
   const [pawaOverview, setPawaOverview] = useState<any | null>(null);
   const [pawaLoading, setPawaLoading] = useState(false);
+  const [feeSettings, setFeeSettings] = useState<{
+    platform_percent: number;
+    gateway_percent: { pawapay: number; flutterwave: number };
+  }>({ platform_percent: 4.5, gateway_percent: { pawapay: 0, flutterwave: 0 } });
+  const [feeSaving, setFeeSaving] = useState(false);
+  const [feeMessage, setFeeMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [txLoading, setTxLoading] = useState(false);
   const [search, setSearch] = useState('');
@@ -103,6 +109,54 @@ export const BenixPayAdminPanel: React.FC = () => {
     }
   }, []);
 
+  const loadFeeSettings = useCallback(async () => {
+    try {
+      const res = await fetch('/api/benixpay/admin/fee-settings', { headers: authHeaders() });
+      const data = await res.json();
+      if (data.success && data.settings) {
+        setFeeSettings({
+          platform_percent: Number(data.settings.platform_percent ?? 4.5),
+          gateway_percent: {
+            pawapay: Number(data.settings.gateway_percent?.pawapay ?? 0),
+            flutterwave: Number(data.settings.gateway_percent?.flutterwave ?? 0)
+          }
+        });
+      }
+    } catch (err: any) {
+      console.warn('Could not load fee settings:', err?.message);
+    }
+  }, []);
+
+  const saveFeeSettings = async () => {
+    setFeeSaving(true);
+    setFeeMessage('');
+    try {
+      const res = await fetch('/api/benixpay/admin/fee-settings', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(feeSettings)
+      });
+      const data = await res.json();
+      if (data.success) {
+        setFeeSettings({
+          platform_percent: Number(data.settings.platform_percent ?? feeSettings.platform_percent),
+          gateway_percent: {
+            pawapay: Number(data.settings.gateway_percent?.pawapay ?? feeSettings.gateway_percent.pawapay),
+            flutterwave: Number(data.settings.gateway_percent?.flutterwave ?? feeSettings.gateway_percent.flutterwave)
+          }
+        });
+        setFeeMessage('Fee settings saved.');
+      } else {
+        setFeeMessage(data.error || 'Could not save fee settings.');
+      }
+    } catch (err: any) {
+      setFeeMessage(err?.message || 'Could not save fee settings.');
+    } finally {
+      setFeeSaving(false);
+      setTimeout(() => setFeeMessage(''), 4000);
+    }
+  };
+
   useEffect(() => {
     const loadAll = async () => {
       setLoading(true);
@@ -111,9 +165,10 @@ export const BenixPayAdminPanel: React.FC = () => {
       // Load the pawaPay dashboard separately so a slow gateway call does not
       // block the rest of the admin panel.
       loadPawaPayOverview();
+      loadFeeSettings();
     };
     loadAll();
-  }, [loadStats, loadMerchants, loadTransactions, loadPawaPayOverview]);
+  }, [loadStats, loadMerchants, loadTransactions, loadPawaPayOverview, loadFeeSettings]);
 
   const handleKycDecision = async (merchantId: string, approve: boolean) => {
     const action = approve ? 'approve' : 'decline';
@@ -456,6 +511,87 @@ export const BenixPayAdminPanel: React.FC = () => {
             </div>
           </>
         )}
+      </div>
+
+      {/* Commission & Gateway Fees */}
+      <div className="p-6 rounded-2xl bg-[#0F141F] border border-emerald-500/30 space-y-4 shadow-xl">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <TrendingUp className="w-4 h-4 text-emerald-400" />
+            <h3 className="text-sm font-bold text-white">Commission & Gateway Fees</h3>
+          </div>
+          {feeMessage && <span className="text-[11px] font-bold text-emerald-400">{feeMessage}</span>}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-semibold">
+          <div>
+            <label className="text-slate-400 block mb-1">Platform commission (%)</label>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              value={feeSettings.platform_percent}
+              onChange={(e) =>
+                setFeeSettings((s) => ({ ...s, platform_percent: Number(e.target.value) }))
+              }
+              className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white font-mono focus:outline-none focus:border-emerald-500"
+            />
+            <span className="text-[10px] text-slate-500 mt-1 block">Always earned by Benix Pay on the order amount.</span>
+          </div>
+
+          <div>
+            <label className="text-slate-400 block mb-1">pawaPay gateway fee (%)</label>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              value={feeSettings.gateway_percent.pawapay}
+              onChange={(e) =>
+                setFeeSettings((s) => ({
+                  ...s,
+                  gateway_percent: { ...s.gateway_percent, pawapay: Number(e.target.value) }
+                }))
+              }
+              className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white font-mono focus:outline-none focus:border-emerald-500"
+            />
+            <span className="text-[10px] text-slate-500 mt-1 block">Pass-through estimate for pawaPay deductions.</span>
+          </div>
+
+          <div>
+            <label className="text-slate-400 block mb-1">Flutterwave gateway fee (%)</label>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              value={feeSettings.gateway_percent.flutterwave}
+              onChange={(e) =>
+                setFeeSettings((s) => ({
+                  ...s,
+                  gateway_percent: { ...s.gateway_percent, flutterwave: Number(e.target.value) }
+                }))
+              }
+              className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white font-mono focus:outline-none focus:border-emerald-500"
+            />
+            <span className="text-[10px] text-slate-500 mt-1 block">Pass-through estimate for Flutterwave deductions.</span>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-[10px] text-slate-500 leading-relaxed max-w-xl">
+            If the merchant selected <strong>customer</strong> as fee bearer, the commission and gateway fee are added to the customer total and the merchant receives the full order amount. If <strong>merchant</strong> is selected, both are deducted from the merchant settlement. The platform commission is always recorded as revenue.
+          </p>
+          <button
+            type="button"
+            onClick={saveFeeSettings}
+            disabled={feeSaving}
+            className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/30 transition-all disabled:opacity-50 shrink-0"
+          >
+            {feeSaving ? 'Saving...' : 'Save Fee Settings'}
+          </button>
+        </div>
       </div>
 
       {/* Merchant KYC Review Table */}

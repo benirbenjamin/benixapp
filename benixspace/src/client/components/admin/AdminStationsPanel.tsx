@@ -59,17 +59,19 @@ export const AdminStationsPanel: React.FC = () => {
   const handleOpenAdd = () => {
     setIsNew(true);
     setErrorMsg(null);
+    const defaultType = filter === 'RADIO' ? 'RADIO' : 'TV';
     setEditingStation({
       name: '',
       slug: '',
       description: '',
       logo_url: '/logo.png',
       stream_url: '',
-      stream_type: 'HLS',
-      station_type: 'TV',
+      stream_type: defaultType === 'RADIO' ? 'AUDIO' : 'HLS',
+      station_type: defaultType,
       location: 'Kigali, Rwanda',
+      country: 'Rwanda',
       frequency: '',
-      accent_color: '#0284c7',
+      accent_color: defaultType === 'RADIO' ? '#0284c7' : '#8b5cf6',
       is_active: true,
       is_featured: false,
       display_order: stations.length + 1
@@ -151,7 +153,7 @@ export const AdminStationsPanel: React.FC = () => {
     if (filter !== 'all' && s.station_type !== filter) return false;
     if (!search.trim()) return true;
     const q = search.toLowerCase();
-    return (s.name || '').toLowerCase().includes(q) || (s.frequency || '').toLowerCase().includes(q) || (s.location || '').toLowerCase().includes(q);
+    return (s.name || '').toLowerCase().includes(q) || (s.frequency || '').toLowerCase().includes(q) || (s.location || '').toLowerCase().includes(q) || (s.country || '').toLowerCase().includes(q);
   });
 
   return (
@@ -327,7 +329,7 @@ export const AdminStationsPanel: React.FC = () => {
 
                     <td className="p-3.5">
                       <span className="font-bold text-slate-200 block">{station.frequency || 'Web Stream'}</span>
-                      <span className="text-[10px] text-slate-400">{station.location || 'Rwanda'}</span>
+                      <span className="text-[10px] text-slate-400">{station.country ? `${station.country} · ` : ''}{station.location || 'Rwanda'}</span>
                     </td>
 
                     <td className="p-3.5">
@@ -499,6 +501,26 @@ export const AdminStationsPanel: React.FC = () => {
                     className="w-full px-3 py-2 bg-slate-900 border border-slate-700 text-xs text-white rounded-xl outline-none focus:border-blue-500"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1">Country *</label>
+                <input
+                  type="text"
+                  list="station-countries"
+                  placeholder="Rwanda, United States, Kenya..."
+                  value={editingStation.country || ''}
+                  onChange={(e) => setEditingStation({ ...editingStation, country: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 text-xs text-white rounded-xl outline-none focus:border-blue-500"
+                />
+                <datalist id="station-countries">
+                  {['Rwanda', 'United States', 'Kenya', 'Uganda', 'Tanzania', 'Nigeria', 'France', 'United Kingdom', 'South Africa', 'Canada', 'Other'].map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
+                <span className="text-[10px] text-slate-500 mt-1 block">
+                  Used by the TV/Radio country filter on the public site.
+                </span>
               </div>
 
               <div>

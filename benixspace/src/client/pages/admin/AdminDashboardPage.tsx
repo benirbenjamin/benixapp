@@ -1337,6 +1337,14 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           )}
 
+          {/* TAB 5: TV & RADIO STATION MANAGEMENT                            */}
+          {/* ============================================================== */}
+          {activeAppTab === 'tv_radio' && (
+            <div className="space-y-6 animate-fade-in">
+              <AdminStationsPanel />
+            </div>
+          )}
+
           {/* TAB 6: ROLLDICE CASINO & WAGERING                             */}
           {/* ============================================================== */}
           {activeAppTab === 'games' && (

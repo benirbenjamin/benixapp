@@ -7,7 +7,8 @@
     }
   },
   "crons": [
-    { "path": "/api/cron/reengagement", "schedule": "0 9 * * *" }
+    { "path": "/api/cron/reengagement", "schedule": "0 9 * * *" },
+    { "path": "/api/cron/monthly-wallet-reports", "schedule": "0 8 1 * *" }
   ],
   "rewrites": [
     { "source": "/sitemap.xml", "destination": "/api/index?__path=sitemap.xml" },

@@ -1518,7 +1518,7 @@ export const HomePage: React.FC = () => {
                 <button
                   onClick={() => {
                     if (!user) setWizardTargetKey('videos');
-                    else setShowWalletModal(true);
+                    else window.location.href='/wallet';
                   }}
                   className="py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition-colors shadow-md text-center"
                 >

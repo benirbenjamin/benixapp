@@ -916,6 +916,17 @@ export const WalletModal: React.FC<Props> = ({ isOpen, onClose, initialTab = 'ba
           {/* TAB 3: DEPOSIT (TOP UP VIA REAL FLUTTERWAVE - MULTI-CURRENCY) */}
           {tab === 'deposit' && (
             <div className="space-y-4">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  window.location.href = '/wallet';
+                }}
+                className="w-full p-3 rounded-2xl bg-violet-500/10 border border-violet-500/30 text-violet-200 text-left text-[11px] font-bold hover:bg-violet-500/15 transition-all"
+              >
+                Open the full Wallet page for pawaPay Mobile Money, complete history, and PDF statements →
+              </button>
+
               {/* Currency Selector */}
               <div>
                 <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1.5 flex items-center justify-between">

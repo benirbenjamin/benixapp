@@ -31,6 +31,7 @@ import realVideosData from '../client/config/realVideos.json';
 import { cloudRouter, renderDeploymentRawAppHandler, serveDeploymentAssetHandler } from './routes/cloudRoutes';
 import { initCloudDb } from './db/initCloudDb';
 import { benixPayRouter } from './routes/benixPayRoutes';
+import { userPaymentRouter } from './routes/userPaymentRoutes';
 
 dotenv.config();
 
@@ -370,6 +371,9 @@ app.use('/api', cloudRouter);
 
 // Benix Pay Payment Gateway & Developer API
 app.use(benixPayRouter);
+
+// User pawaPay deposits, wallet statements and public monetization values
+app.use(userPaymentRouter);
 
 // Verification & OTP In-Memory Cache (with 15-minute expiration)
 interface AuthCodeRecord {
@@ -10958,6 +10962,27 @@ app.get('/robots.txt', (req, res) => {
 // ==================== 8B. ADVANCED ECOSYSTEM & ADMIN EXTENSIONS ==================== //
 
 // --- Station Database Initializer & Seed ---
+function normalizeStationCountry(country?: string | null, location?: string | null): string {
+  const raw = String(country || '').trim();
+  if (raw) {
+    if (/^(us|u\.?s\.?a?\.?|united states( of america)?|america)$/i.test(raw)) return 'United States';
+    if (/rwanda/i.test(raw)) return 'Rwanda';
+    return raw;
+  }
+
+  const loc = String(location || '').trim();
+  if (/rwanda|kigali|musanze|huye|rubavu|nyagatare|rusizi|gikondo|nyanza|muhanga|rwamagana|karongi|nyabihu|nyamasheke|rutsiro|ngororero|burera|gaisibo|kayonza|kirehe|ngoma|bugesera|ruhango|nyaruguru|gisagara|runda/i.test(loc)) return 'Rwanda';
+  if (/america|united states|\busa\b|\bus\b|new york|washington|california|los angeles|chicago/i.test(loc)) return 'United States';
+  if (/france|paris/i.test(loc)) return 'France';
+  if (/kenya|nairobi/i.test(loc)) return 'Kenya';
+  if (/uganda|kampala/i.test(loc)) return 'Uganda';
+  if (/tanzania|dar es salaam|zanzibar/i.test(loc)) return 'Tanzania';
+  if (/nigeria|lagos|abuja/i.test(loc)) return 'Nigeria';
+  if (/united kingdom|\buk\b|london/i.test(loc)) return 'United Kingdom';
+  if (/south africa|johannesburg|cape town/i.test(loc)) return 'South Africa';
+  return loc ? loc.split(',')[0].trim() : 'Other';
+}
+
 async function ensureStationsTable() {
   try {
     await query(`
@@ -10971,6 +10996,7 @@ async function ensureStationsTable() {
         stream_type VARCHAR(50) DEFAULT 'AUDIO',
         station_type VARCHAR(50) DEFAULT 'RADIO',
         location VARCHAR(255) DEFAULT 'Kigali, Rwanda',
+        country VARCHAR(100),
         frequency VARCHAR(100),
         accent_color VARCHAR(50) DEFAULT '#0284c7',
         is_active BOOLEAN DEFAULT true,
@@ -10981,6 +11007,10 @@ async function ensureStationsTable() {
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
       );
     `);
+
+    // Multi-country support: add the column for existing deployments, then
+    // backfill it from the station's location.
+    await query(`ALTER TABLE stations ADD COLUMN IF NOT EXISTS country VARCHAR(100)`).catch(() => {});
 
     // Check count and seed if empty
     const cnt = await query('SELECT count(*)::int as total FROM stations');
@@ -11007,6 +11037,13 @@ async function ensureStationsTable() {
         `, [s.id, s.name, s.slug, s.description, s.stream_url, s.stream_type, s.station_type, s.location, s.frequency, s.accent_color, s.is_active, s.is_featured, s.display_order]);
       }
     }
+
+    // Backfill country for stations created before multi-country support.
+    const missingCountries = await query("SELECT id, location FROM stations WHERE country IS NULL OR TRIM(country) = ''");
+    for (const row of missingCountries.rows) {
+      const country = normalizeStationCountry(null, row.location);
+      await query('UPDATE stations SET country = $1 WHERE id = $2', [country, row.id]);
+    }
   } catch (e: any) {
     console.warn('Stations table init notice:', e.message);
   }
@@ -11026,12 +11063,16 @@ app.get('/api/admin/stations', authenticateToken, requireAdminRole, async (req, 
 // Station Management: Public stations list with optional type filter
 app.get('/api/stations', async (req, res) => {
   try {
-    const { type } = req.query;
+    const { type, country } = req.query;
     let sql = 'SELECT * FROM stations WHERE is_active = true';
     const params: any[] = [];
     if (type) {
       params.push(String(type).toUpperCase());
-      sql += ' AND station_type = $1';
+      sql += ` AND station_type = $${params.length}`;
+    }
+    if (country) {
+      params.push(String(country));
+      sql += ` AND country = $${params.length}`;
     }
     sql += ' ORDER BY display_order ASC, name ASC';
     const resDb = await query(sql, params);
@@ -11053,6 +11094,7 @@ app.post('/api/admin/stations', authenticateToken, requireAdminRole, async (req,
       stream_type,
       station_type,
       location,
+      country,
       frequency,
       accent_color,
       is_active = true,
@@ -11066,10 +11108,11 @@ app.post('/api/admin/stations', authenticateToken, requireAdminRole, async (req,
 
     const generatedSlug = (slug || name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '');
     const id = `st_${Date.now()}_${Math.random().toString(36).substring(7)}`;
+    const normalizedCountry = normalizeStationCountry(country, location || 'Kigali, Rwanda');
 
     const resDb = await query(`
-      INSERT INTO stations (id, name, slug, description, logo_url, stream_url, stream_type, station_type, location, frequency, accent_color, is_active, is_featured, display_order)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+      INSERT INTO stations (id, name, slug, description, logo_url, stream_url, stream_type, station_type, location, country, frequency, accent_color, is_active, is_featured, display_order)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
       RETURNING *
     `, [
       id,
@@ -11081,6 +11124,7 @@ app.post('/api/admin/stations', authenticateToken, requireAdminRole, async (req,
       stream_type || (station_type === 'TV' ? 'HLS' : 'AUDIO'),
       station_type || 'RADIO',
       location || 'Kigali, Rwanda',
+      normalizedCountry,
       frequency || '',
       accent_color || '#0284c7',
       is_active,
@@ -11107,12 +11151,15 @@ app.patch('/api/admin/stations/:id', authenticateToken, requireAdminRole, async 
       stream_type,
       station_type,
       location,
+      country,
       frequency,
       accent_color,
       is_active,
       is_featured,
       display_order
     } = req.body;
+
+    const normalizedCountry = country !== undefined ? normalizeStationCountry(country, location) : undefined;
 
     const resDb = await query(`
       UPDATE stations SET
@@ -11129,8 +11176,9 @@ app.patch('/api/admin/stations/:id', authenticateToken, requireAdminRole, async 
         is_active = COALESCE($11, is_active),
         is_featured = COALESCE($12, is_featured),
         display_order = COALESCE($13, display_order),
+        country = COALESCE($14, country),
         updated_at = NOW()
-      WHERE id = $14
+      WHERE id = $15
       RETURNING *
     `, [
       name,
@@ -11146,6 +11194,7 @@ app.patch('/api/admin/stations/:id', authenticateToken, requireAdminRole, async 
       is_active,
       is_featured,
       display_order !== undefined ? Number(display_order) : undefined,
+      normalizedCountry,
       id
     ]);
 

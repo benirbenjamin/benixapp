@@ -6,7 +6,11 @@ import { authenticateToken, requireAdminRole, AuthenticatedRequest } from '../au
 import {
   BenixPayService,
   isSafeWebhookUrl,
-  maskSecretKey
+  maskSecretKey,
+  calculateBenixPayFee,
+  getBenixPayFeeSettings,
+  saveBenixPayFeeSettings,
+  getGatewayFeeAmount
 } from '../services/benixPayService';
 import { BenixPayNotificationService } from '../services/benixPayNotificationService';
 import {
@@ -131,7 +135,9 @@ benixPayRouter.post('/api/v1/benixpay/checkout', rateLimiter(60, 60000), authent
       amount: Number(transaction.amount),
       customer_pays: Number(transaction.customer_charged_amount),
       fee_amount: Number(transaction.fee_amount),
+      gateway_fee_amount: Number(transaction.gateway_fee_amount || 0),
       net_amount: Number(transaction.net_amount),
+      fee_bearer: transaction.fee_bearer || null,
       currency: transaction.currency,
       order_reference: transaction.order_reference,
       created_at: transaction.created_at
@@ -169,12 +175,17 @@ benixPayRouter.get('/api/v1/benixpay/transactions/:id', authenticateBenixPaySecr
         amount: Number(t.amount),
         customer_charged_amount: Number(t.customer_charged_amount),
         fee_amount: Number(t.fee_amount),
+        gateway_fee_amount: Number(t.gateway_fee_amount || 0),
         net_amount: Number(t.net_amount),
+        fee_bearer: t.fee_bearer || null,
         currency: t.currency,
         status: t.status,
         customer_email: t.customer_email,
         customer_phone: t.customer_phone,
         payment_method: t.payment_method,
+        payment_gateway: t.payment_gateway || null,
+        settlement_amount: t.settlement_amount != null ? Number(t.settlement_amount) : null,
+        settlement_currency: t.settlement_currency || null,
         settled_at: t.settled_at,
         created_at: t.created_at,
         metadata: t.metadata
@@ -235,12 +246,14 @@ benixPayRouter.get('/api/v1/benixpay/checkout/:id', async (req: Request, res: Re
         amount: Number(t.amount),
         customer_charged_amount: Number(t.customer_charged_amount),
         fee_amount: Number(t.fee_amount),
+        gateway_fee_amount: Number(t.gateway_fee_amount || 0),
         net_amount: Number(t.net_amount),
         currency: t.currency,
         customer_email: t.customer_email,
         customer_phone: t.customer_phone,
         status: t.status,
         payment_gateway: t.payment_gateway || null,
+        fee_bearer: t.fee_bearer || null,
         redirect_url: t.redirect_url,
         settled_at: t.settled_at,
         created_at: t.created_at
@@ -471,6 +484,65 @@ benixPayRouter.get('/api/v1/benixpay/checkout/:id/pawapay/options', async (req: 
 });
 
 /**
+ * GET /api/v1/benixpay/checkout/:id/quote?gateway=pawapay|flutterwave
+ * Returns the final charge breakdown for the selected gateway. Recomputes the
+ * platform commission and the gateway-fee pass-through at pay time.
+ */
+benixPayRouter.get('/api/v1/benixpay/checkout/:id/quote', async (req: Request, res: Response) => {
+  try {
+    await BenixPayService.ensureTables();
+    const txnId = String(req.params.id);
+    const resTxn = await query(
+      `SELECT t.*, m.fee_bearer AS merchant_fee_bearer
+       FROM benixpay_transactions t
+       JOIN benixpay_merchants m ON t.merchant_id = m.id
+       WHERE t.id = $1`,
+      [txnId]
+    );
+    if (resTxn.rowCount === 0) {
+      return res.status(404).json({ success: false, error: 'Checkout session not found.' });
+    }
+
+    const txn = resTxn.rows[0];
+    const requestedGateway = String(req.query.gateway || '').toLowerCase();
+    let gateway: 'pawapay' | 'flutterwave';
+    if (requestedGateway === 'flutterwave' || requestedGateway === 'pawapay') {
+      gateway = requestedGateway;
+    } else {
+      const cfg = await getPawaPayConfig();
+      gateway = cfg.configured && cfg.enabled ? 'pawapay' : 'flutterwave';
+    }
+
+    const currency = String(txn.currency || 'RWF').toUpperCase();
+    const feeSettings = await getBenixPayFeeSettings();
+    const feeBearer = (txn.merchant_fee_bearer ?? txn.fee_bearer) === 'customer' ? 'customer' : 'merchant';
+    const gatewayFee = await getGatewayFeeAmount(gateway, Number(txn.amount));
+    const quote = calculateBenixPayFee(
+      Number(txn.amount),
+      feeSettings.platform_percent,
+      feeBearer,
+      gatewayFee
+    );
+
+    return res.json({
+      success: true,
+      gateway,
+      currency,
+      status: txn.status,
+      fee_bearer: feeBearer,
+      platform_fee_percent: feeSettings.platform_percent,
+      order_amount: Number(txn.amount),
+      platform_fee: quote.feeAmount,
+      gateway_fee: quote.gatewayFeeAmount,
+      customer_pays: quote.customerPays,
+      net_to_merchant: quote.netAmount
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
  * POST /api/v1/benixpay/checkout/:id/pay
  * Live Payment Initiation via pawaPay (default) or Flutterwave
  */
@@ -481,7 +553,7 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
     const { phone_number, payment_method = 'momo_mtn' } = req.body;
 
     const resTxn = await query(
-      `SELECT t.*, m.business_name
+      `SELECT t.*, m.business_name, m.fee_bearer AS merchant_fee_bearer
        FROM benixpay_transactions t
        JOIN benixpay_merchants m ON t.merchant_id = m.id
        WHERE t.id = $1`,
@@ -519,9 +591,30 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
       gateway = implicitConfig.configured && implicitConfig.enabled ? 'pawapay' : 'flutterwave';
     }
 
+    const currency = String(txn.currency || 'RWF').toUpperCase();
+    const feeSettings = await getBenixPayFeeSettings();
+    const feeBearer = (txn.merchant_fee_bearer ?? txn.fee_bearer) === 'customer' ? 'customer' : 'merchant';
+    const gatewayFeeAmount = await getGatewayFeeAmount(gateway, Number(txn.amount));
+    const feeQuote = calculateBenixPayFee(
+      Number(txn.amount),
+      feeSettings.platform_percent,
+      feeBearer,
+      gatewayFeeAmount
+    );
+    const customerPays = feeQuote.customerPays;
+
+    // Recompute the final charge with the selected gateway's pass-through fee.
     await query(
-      'UPDATE benixpay_transactions SET payment_gateway = $1, updated_at = NOW() WHERE id = $2 AND status = $3',
-      [gateway, txn.id, 'pending']
+      `UPDATE benixpay_transactions
+       SET payment_gateway = $1,
+           customer_charged_amount = $2,
+           fee_amount = $3,
+           gateway_fee_amount = $4,
+           net_amount = $5,
+           fee_bearer = $6,
+           updated_at = NOW()
+       WHERE id = $7 AND status = $8`,
+      [gateway, customerPays, feeQuote.feeAmount, feeQuote.gatewayFeeAmount, feeQuote.netAmount, feeBearer, txn.id, 'pending']
     ).catch(() => {});
 
     if (gateway === 'pawapay') {
@@ -533,8 +626,6 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
         if (!config.configured) {
           return res.status(500).json({ success: false, error: 'pawaPay is not configured yet. Please contact support or pay with Flutterwave.' });
         }
-
-        const currency = String(txn.currency || 'RWF').toUpperCase();
 
         // Ask pawaPay which providers/countries are enabled for this currency.
         let options: PawaPayDepositOption[] = [];
@@ -661,7 +752,7 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
           }
         }
 
-        const rawAmount = Number(txn.customer_charged_amount || txn.amount);
+        const rawAmount = Number(customerPays);
         const minAmount = Number(option.min_amount || 0);
         const maxAmount = Number(option.max_amount || Number.MAX_SAFE_INTEGER);
         if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
@@ -758,8 +849,7 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
       });
     }
 
-    const customerCharged = Number(txn.customer_charged_amount || txn.amount);
-    const currency = String(txn.currency || 'RWF').toUpperCase();
+    const customerCharged = Number(customerPays);
     const chargeAmount = currency === 'RWF' ? Math.round(customerCharged) : Math.round(customerCharged * 100) / 100;
 
     // Normalize Rwandan mobile numbers to 250XXXXXXXXX (Flutterwave requirement)
@@ -1005,16 +1095,22 @@ benixPayRouter.get('/api/benixpay/merchant/me', authenticateToken, async (req: A
   try {
     const userId = req.user!.id;
     const merchant = await BenixPayService.getMerchantByUserId(userId);
+    const feeSettings = await getBenixPayFeeSettings();
 
     if (!merchant) {
-      return res.json({ success: true, registered: false });
+      return res.json({ success: true, registered: false, fee_settings: feeSettings });
     }
 
     return res.json({
       success: true,
       registered: true,
+      fee_settings: feeSettings,
       merchant: {
         ...merchant,
+        // The platform commission is globally configurable in admin.
+        fee_percent: feeSettings.platform_percent,
+        platform_fee_percent: feeSettings.platform_percent,
+        gateway_fee_percent: feeSettings.gateway_percent,
         test_secret_key_masked: maskSecretKey(merchant.test_public_key.replace('_pub_', '_sec_')),
         live_secret_key_masked: maskSecretKey(merchant.live_public_key.replace('_pub_', '_sec_'))
       }
@@ -1615,6 +1711,35 @@ benixPayRouter.get('/api/benixpay/admin/pawapay/overview', authenticateToken, re
       currencies: currenciesRes.rows,
       recent: recentRes.rows,
       gateway_error: gatewayError
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * GET /api/benixpay/admin/fee-settings
+ * Platform commission and gateway-fee pass-through settings.
+ */
+benixPayRouter.get('/api/benixpay/admin/fee-settings', authenticateToken, requireAdminRole, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const settings = await getBenixPayFeeSettings();
+    return res.json({ success: true, settings });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/benixpay/admin/fee-settings
+ */
+benixPayRouter.post('/api/benixpay/admin/fee-settings', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const settings = await saveBenixPayFeeSettings(req.body || {});
+    return res.json({
+      success: true,
+      settings,
+      message: 'Benix Pay fee settings saved successfully.'
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });

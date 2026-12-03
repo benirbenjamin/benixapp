@@ -47,28 +47,135 @@ export function hashSecretKey(key: string): string {
 export function calculateBenixPayFee(
   amount: number,
   feePercent: number = 4.5,
-  feeBearer: 'merchant' | 'customer' = 'merchant'
-): { customerPays: number; feeAmount: number; netAmount: number } {
-  const percent = Number(feePercent) || 4.5;
+  feeBearer: 'merchant' | 'customer' = 'merchant',
+  gatewayFeeAmount: number = 0
+): { customerPays: number; feeAmount: number; gatewayFeeAmount: number; netAmount: number } {
+  const rawPercent = Number(feePercent);
+  const percent = Number.isFinite(rawPercent) ? Math.min(100, Math.max(0, rawPercent)) : 4.5;
   const rate = percent / 100;
+  const round = (n: number) => Math.round(n * 100) / 100;
+
+  const orderAmount = round(Number(amount) || 0);
+  const platformFee = round(orderAmount * rate);
+  const gatewayFee = round(Math.max(0, Number(gatewayFeeAmount) || 0));
 
   if (feeBearer === 'customer') {
-    // Reverse math so net received by merchant matches requested order amount
-    // customer_pays = order_amount / (1 - (fee_percent / 100))
-    const customerPays = Math.round((amount / (1 - rate)) * 100) / 100;
-    const feeAmount = Math.round((customerPays - amount) * 100) / 100;
-    const netAmount = amount;
-    return { customerPays, feeAmount, netAmount };
-  } else {
-    // Merchant absorbs the fee:
-    // customer_pays = order_amount
-    // fee = order_amount * (fee_percent / 100)
-    // net_amount = order_amount - fee
-    const feeAmount = Math.round((amount * rate) * 100) / 100;
-    const netAmount = Math.round((amount - feeAmount) * 100) / 100;
-    const customerPays = amount;
-    return { customerPays, feeAmount, netAmount };
+    // The customer pays the order amount plus the platform commission and the
+    // gateway fee. The merchant receives the full order amount.
+    const customerPays = round(orderAmount + platformFee + gatewayFee);
+    return {
+      customerPays,
+      feeAmount: platformFee,
+      gatewayFeeAmount: gatewayFee,
+      netAmount: orderAmount
+    };
   }
+
+  // Merchant absorbs the platform commission and the gateway fee.
+  const netAmount = round(Math.max(0, orderAmount - platformFee - gatewayFee));
+  return {
+    customerPays: orderAmount,
+    feeAmount: platformFee,
+    gatewayFeeAmount: gatewayFee,
+    netAmount
+  };
+}
+
+export interface BenixPayFeeSettings {
+  platform_percent: number;
+  gateway_percent: {
+    pawapay: number;
+    flutterwave: number;
+  };
+}
+
+const DEFAULT_BENIXPAY_FEE_SETTINGS: BenixPayFeeSettings = {
+  platform_percent: 4.5,
+  gateway_percent: { pawapay: 0, flutterwave: 0 }
+};
+
+let feeSettingsTableReady = false;
+
+async function ensureFeeSettingsTable(): Promise<void> {
+  if (feeSettingsTableReady) return;
+  try {
+    await query(`
+      CREATE TABLE IF NOT EXISTS system_settings (
+        key VARCHAR(255) PRIMARY KEY,
+        value TEXT NOT NULL
+      )
+    `);
+    feeSettingsTableReady = true;
+  } catch {
+    // Read/write helpers fall back to defaults if the table is unavailable.
+  }
+}
+
+function normalizePercent(value: any, fallback: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0 || n > 100) return fallback;
+  return Math.round(n * 1000) / 1000;
+}
+
+/**
+ * Platform commission and gateway-fee pass-through settings, editable in the
+ * Benix Pay admin. Stored in `system_settings` under one JSON key.
+ */
+export async function getBenixPayFeeSettings(): Promise<BenixPayFeeSettings> {
+  await ensureFeeSettingsTable();
+  try {
+    const res = await query("SELECT value FROM system_settings WHERE key = 'benixpay_fee_settings' LIMIT 1");
+    if (res.rowCount > 0 && res.rows[0]?.value) {
+      const parsed = JSON.parse(res.rows[0].value);
+      return {
+        platform_percent: normalizePercent(
+          parsed?.platform_percent,
+          DEFAULT_BENIXPAY_FEE_SETTINGS.platform_percent
+        ),
+        gateway_percent: {
+          pawapay: normalizePercent(parsed?.gateway_percent?.pawapay, 0),
+          flutterwave: normalizePercent(parsed?.gateway_percent?.flutterwave, 0)
+        }
+      };
+    }
+  } catch {
+    // fall through to defaults
+  }
+  return { ...DEFAULT_BENIXPAY_FEE_SETTINGS, gateway_percent: { ...DEFAULT_BENIXPAY_FEE_SETTINGS.gateway_percent } };
+}
+
+export async function saveBenixPayFeeSettings(input: any): Promise<BenixPayFeeSettings> {
+  const current = await getBenixPayFeeSettings();
+  const platform = normalizePercent(input?.platform_percent, current.platform_percent);
+  const pawapay = normalizePercent(input?.gateway_percent?.pawapay, current.gateway_percent.pawapay);
+  const flutterwave = normalizePercent(input?.gateway_percent?.flutterwave, current.gateway_percent.flutterwave);
+
+  const settings: BenixPayFeeSettings = {
+    platform_percent: platform,
+    gateway_percent: { pawapay, flutterwave }
+  };
+
+  await ensureFeeSettingsTable();
+  await query(
+    `INSERT INTO system_settings (key, value)
+     VALUES ('benixpay_fee_settings', $1)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+    [JSON.stringify(settings)]
+  );
+
+  return settings;
+}
+
+/**
+ * Estimated gateway fee for a given amount. This is a configurable
+ * pass-through so the 4.5% (or admin-configured) platform commission is not
+ * consumed by pawaPay/Flutterwave deductions.
+ */
+export async function getGatewayFeeAmount(gateway: string, amount: number): Promise<number> {
+  const settings = await getBenixPayFeeSettings();
+  const key = gateway === 'flutterwave' ? 'flutterwave' : 'pawapay';
+  const percent = settings.gateway_percent[key] || 0;
+  return Math.round(Math.max(0, Number(amount) || 0) * (percent / 100) * 100) / 100;
 }
 
 export class BenixPayService {
@@ -138,6 +245,8 @@ export class BenixPayService {
       await query(`ALTER TABLE benixpay_transactions ADD COLUMN IF NOT EXISTS settlement_amount NUMERIC(15,2)`).catch(() => {});
       await query(`ALTER TABLE benixpay_transactions ADD COLUMN IF NOT EXISTS settlement_currency VARCHAR(10)`).catch(() => {});
       await query(`ALTER TABLE benixpay_transactions ADD COLUMN IF NOT EXISTS fx_rate NUMERIC(18,6)`).catch(() => {});
+      await query(`ALTER TABLE benixpay_transactions ADD COLUMN IF NOT EXISTS gateway_fee_amount NUMERIC(15,2) DEFAULT 0`).catch(() => {});
+      await query(`ALTER TABLE benixpay_transactions ADD COLUMN IF NOT EXISTS fee_bearer VARCHAR(20)`).catch(() => {});
 
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_merchants_user ON benixpay_merchants(user_id)`).catch(() => {});
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_merchants_test_pub ON benixpay_merchants(test_public_key)`).catch(() => {});
@@ -335,19 +444,28 @@ export class BenixPayService {
       throw new Error(`Order reference "${order_reference}" already exists for this merchant (${dupCheck.rows[0].status}).`);
     }
 
-    const feePercent = Number(merchant.fee_percent) || 4.5;
+    const feeSettings = await getBenixPayFeeSettings();
+    const feePercent = feeSettings.platform_percent;
     const feeBearer = merchant.fee_bearer === 'customer' ? 'customer' : 'merchant';
-    const { customerPays, feeAmount, netAmount } = calculateBenixPayFee(amount, feePercent, feeBearer);
+    // Gateway fees are unknown until the customer picks a gateway in live mode.
+    // This is the initial platform-fee estimate; the final quote is recomputed
+    // at /pay time with the selected gateway's fee.
+    const { customerPays, feeAmount, gatewayFeeAmount, netAmount } = calculateBenixPayFee(
+      amount,
+      feePercent,
+      feeBearer,
+      0
+    );
 
     const txnId = `bp_txn_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
 
     const inserted = await query(
       `INSERT INTO benixpay_transactions (
         id, merchant_id, mode, order_reference,
-        amount, fee_amount, net_amount, customer_charged_amount,
+        amount, fee_amount, net_amount, customer_charged_amount, gateway_fee_amount, fee_bearer,
         currency, customer_email, customer_phone,
         status, redirect_url, metadata
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending', $12, $13)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'pending', $14, $15)
       RETURNING *`,
       [
         txnId,
@@ -358,6 +476,8 @@ export class BenixPayService {
         feeAmount,
         netAmount,
         customerPays,
+        gatewayFeeAmount,
+        feeBearer,
         currency.toUpperCase(),
         customer_email?.trim() || null,
         customer_phone?.trim() || null,

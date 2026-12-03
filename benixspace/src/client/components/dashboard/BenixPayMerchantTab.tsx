@@ -39,6 +39,7 @@ interface BenixPayMerchant {
   webhook_secret: string | null;
   fee_bearer: 'merchant' | 'customer';
   fee_percent: number;
+  gateway_fee_percent?: { pawapay: number; flutterwave: number };
   is_live_enabled: boolean;
   kyc_status?: 'not_submitted' | 'pending' | 'approved' | 'rejected';
   kyc_data?: any;
@@ -62,6 +63,11 @@ export const BenixPayMerchantTab: React.FC = () => {
   const [businessEmail, setBusinessEmail] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
   const [feeBearer, setFeeBearer] = useState<'merchant' | 'customer'>('merchant');
+  const [feeSettings, setFeeSettings] = useState<{
+    platform_percent: number;
+    gateway_percent: { pawapay: number; flutterwave: number };
+  }>({ platform_percent: 4.5, gateway_percent: { pawapay: 0, flutterwave: 0 } });
+  const [feePreviewAmount, setFeePreviewAmount] = useState('10000');
   
   // Modals & transient outputs
   const [showKycModal, setShowKycModal] = useState(false);
@@ -101,6 +107,15 @@ export const BenixPayMerchantTab: React.FC = () => {
       const res = await fetch('/api/benixpay/merchant/me', { headers: getAuthHeader() });
       if (res.ok) {
         const data = await res.json();
+        if (data.fee_settings) {
+          setFeeSettings({
+            platform_percent: Number(data.fee_settings.platform_percent ?? 4.5),
+            gateway_percent: {
+              pawapay: Number(data.fee_settings.gateway_percent?.pawapay ?? 0),
+              flutterwave: Number(data.fee_settings.gateway_percent?.flutterwave ?? 0)
+            }
+          });
+        }
         if (data.merchant) {
           setMerchant(data.merchant);
           setWebhookUrl(data.merchant.webhook_url || '');
@@ -324,6 +339,71 @@ export const BenixPayMerchantTab: React.FC = () => {
     }
   };
 
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const feePercent = Number(feeSettings.platform_percent ?? merchant?.fee_percent ?? 4.5) || 0;
+  const gatewayFeePercent = feeSettings.gateway_percent || merchant?.gateway_fee_percent || { pawapay: 0, flutterwave: 0 };
+  const previewAmount = Number(feePreviewAmount) || 0;
+  const previewPlatformFee = round2((previewAmount * feePercent) / 100);
+
+  const makePreview = (gatewayPercent: number) => {
+    const gwFee = round2((previewAmount * (Number(gatewayPercent) || 0)) / 100);
+    if (feeBearer === 'customer') {
+      return {
+        gatewayFee: gwFee,
+        customerPays: round2(previewAmount + previewPlatformFee + gwFee),
+        merchantNet: round2(previewAmount)
+      };
+    }
+    return {
+      gatewayFee: gwFee,
+      customerPays: round2(previewAmount),
+      merchantNet: round2(Math.max(0, previewAmount - previewPlatformFee - gwFee))
+    };
+  };
+
+  const pawapayPreview = makePreview(gatewayFeePercent.pawapay);
+  const flutterwavePreview = makePreview(gatewayFeePercent.flutterwave);
+
+  const feePreview = (
+    <div className="mt-3 p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1.5 text-[11px]">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-slate-400">Preview order amount</span>
+        <input
+          type="number"
+          min="0"
+          value={feePreviewAmount}
+          onChange={(e) => setFeePreviewAmount(e.target.value)}
+          className="w-28 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono text-right focus:outline-none focus:border-blue-500"
+        />
+      </div>
+      <div className="flex justify-between text-slate-400">
+        <span>Platform commission ({feePercent}%)</span>
+        <span className="font-mono text-slate-200">{previewPlatformFee.toLocaleString()}</span>
+      </div>
+      <div className="border-t border-slate-800 pt-1.5 space-y-1">
+        <div className="flex justify-between">
+          <span className="text-slate-400">pawaPay ({gatewayFeePercent.pawapay}%) — customer pays</span>
+          <span className="font-mono text-emerald-400">{pawapayPreview.customerPays.toLocaleString()}</span>
+        </div>
+        <div className="flex justify-between">
+          <span className="text-slate-400">You receive</span>
+          <span className="font-mono text-white">{pawapayPreview.merchantNet.toLocaleString()}</span>
+        </div>
+        <div className="flex justify-between">
+          <span className="text-slate-400">Flutterwave ({gatewayFeePercent.flutterwave}%) — customer pays</span>
+          <span className="font-mono text-emerald-400">{flutterwavePreview.customerPays.toLocaleString()}</span>
+        </div>
+        <div className="flex justify-between">
+          <span className="text-slate-400">You receive</span>
+          <span className="font-mono text-white">{flutterwavePreview.merchantNet.toLocaleString()}</span>
+        </div>
+      </div>
+      <p className="text-[9px] text-slate-500">
+        Amounts use the checkout currency. Gateway fees are admin-configured pass-through estimates.
+      </p>
+    </div>
+  );
+
   if (loading) {
     return (
       <div className="p-12 text-center text-slate-400 flex flex-col items-center justify-center">
@@ -406,7 +486,7 @@ export const BenixPayMerchantTab: React.FC = () => {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-300">Transaction Fee Bearer (4.50%)</label>
+                <label className="text-xs font-bold text-slate-300">Transaction Fee Bearer ({feePercent}%)</label>
                 <div className="grid grid-cols-2 gap-3 pt-1">
                   <label className={`p-3 rounded-xl border cursor-pointer text-xs flex flex-col gap-1 transition ${
                     feeBearer === 'merchant' ? 'bg-blue-600/20 border-blue-500 text-white' : 'bg-slate-900 border-slate-800 text-slate-400'
@@ -433,9 +513,10 @@ export const BenixPayMerchantTab: React.FC = () => {
                       onChange={() => setFeeBearer('customer')}
                     />
                     <span className="font-bold">Customer Pays Fee</span>
-                    <span className="text-[10px] text-slate-400">Checkout adds 4.5% to customer. You receive 100% net amount.</span>
+                    <span className="text-[10px] text-slate-400">Checkout adds {feePercent}% to customer. You receive 100% net amount.</span>
                   </label>
                 </div>
+                {feePreview}
               </div>
 
               <button
@@ -498,7 +579,7 @@ export const BenixPayMerchantTab: React.FC = () => {
             )}
           </div>
           <p className="text-xs text-slate-400">
-            Merchant ID: <code className="text-slate-300 font-mono">{merchant.id}</code> • Standard platform processing fee: <strong>{merchant.fee_percent}%</strong>
+            Merchant ID: <code className="text-slate-300 font-mono">{merchant.id}</code> • Standard platform processing fee: <strong>{feePercent}%</strong>
           </p>
         </div>
 
@@ -663,9 +744,10 @@ export const BenixPayMerchantTab: React.FC = () => {
                 onChange={(e) => setFeeBearer(e.target.value as any)}
                 className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-bold text-white focus:outline-none"
               >
-                <option value="merchant">Merchant Absorbs 4.5% (Customer pays exact amount)</option>
-                <option value="customer">Customer Pays 4.5% (Fee added at checkout, merchant gets 100%)</option>
+                <option value="merchant">Merchant Absorbs {feePercent}% (Customer pays exact amount)</option>
+                <option value="customer">Customer Pays {feePercent}% (Fee added at checkout, merchant gets 100%)</option>
               </select>
+              {feePreview}
             </div>
 
             {/* Test Webhook Output */}
