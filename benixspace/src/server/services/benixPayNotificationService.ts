@@ -62,6 +62,15 @@ export class BenixPayNotificationService {
     const feeAmount = Number(transaction.fee_amount || 0);
     const netAmount = Number(transaction.net_amount || grossAmount);
     const currency = transaction.currency || 'RWF';
+    const settlementAmount =
+      transaction.settlement_amount !== undefined && transaction.settlement_amount !== null
+        ? Number(transaction.settlement_amount)
+        : netAmount;
+    const settlementCurrency = transaction.settlement_currency || currency;
+    const conversionNote =
+      settlementCurrency !== currency
+        ? ` (converted from ${netAmount.toLocaleString()} ${currency})`
+        : '';
 
     // 1. In-App Notification for Merchant
     await query(
@@ -70,7 +79,7 @@ export class BenixPayNotificationService {
       [
         merchant.user_id,
         `🎉 ${modeBadge} Payment Received: ${grossAmount.toLocaleString()} ${currency}`,
-        `You received ${grossAmount.toLocaleString()} ${currency} via Benix Pay for Order #${transaction.order_reference} (Net Wallet Credit: ${netAmount.toLocaleString()} ${currency}). Customer: ${transaction.customer_email || 'N/A'}`
+        `You received ${grossAmount.toLocaleString()} ${currency} via Benix Pay for Order #${transaction.order_reference} (Net Wallet Credit: ${settlementAmount.toLocaleString()} ${settlementCurrency}${conversionNote}). Customer: ${transaction.customer_email || 'N/A'}`
       ]
     ).catch(() => {});
 
@@ -80,7 +89,7 @@ export class BenixPayNotificationService {
         await initVapid();
         const payload = JSON.stringify({
           title: `Benix Pay: +${grossAmount.toLocaleString()} ${currency}`,
-          body: `Order #${transaction.order_reference} confirmed! Net credit: ${netAmount.toLocaleString()} ${currency}`,
+          body: `Order #${transaction.order_reference} confirmed! Net credit: ${settlementAmount.toLocaleString()} ${settlementCurrency}${conversionNote}`,
           icon: '/logo.png',
           badge: '/favicon.png',
           data: { url: '/dashboard#pay', txnId: transaction.id }
@@ -126,8 +135,9 @@ export class BenixPayNotificationService {
                   </div>
                   <div style="display: flex; justify-content: space-between; padding-top: 4px;">
                     <span style="color: #34d399; font-weight: 700; font-size: 15px;">Net Credited to Wallet:</span>
-                    <strong style="color: #34d399; font-size: 18px; font-weight: 900;">+${netAmount.toLocaleString()} ${currency}</strong>
+                    <strong style="color: #34d399; font-size: 18px; font-weight: 900;">+${settlementAmount.toLocaleString()} ${settlementCurrency}</strong>
                   </div>
+                  ${conversionNote ? `<p style="margin: 8px 0 0; font-size: 12px; color: #94a3b8;">Settled at ${transaction.fx_rate || ''} RWF per ${currency}.</p>` : ''}
                 </div>
 
                 <div style="background: #1a2234; border-radius: 12px; padding: 16px; margin-bottom: 24px;">
@@ -217,7 +227,7 @@ export class BenixPayNotificationService {
                 <li><strong>Merchant:</strong> ${merchant.business_name} (${merchant.id})</li>
                 <li><strong>Gross Amount:</strong> ${grossAmount.toLocaleString()} ${currency}</li>
                 <li><strong>Platform Fee:</strong> ${feeAmount.toLocaleString()} ${currency}</li>
-                <li><strong>Net Merchant Settlement:</strong> ${netAmount.toLocaleString()} ${currency}</li>
+                <li><strong>Net Merchant Settlement:</strong> ${settlementAmount.toLocaleString()} ${settlementCurrency}${conversionNote}</li>
                 <li><strong>Order Reference:</strong> ${transaction.order_reference}</li>
                 <li><strong>Customer:</strong> ${transaction.customer_email || 'N/A'}</li>
               </ul>

@@ -12,7 +12,9 @@ import {
   RotateCcw,
   Sparkles,
   ArrowRight,
-  Lock
+  Lock,
+  Zap,
+  Globe
 } from 'lucide-react';
 
 interface CheckoutData {
@@ -27,9 +29,27 @@ interface CheckoutData {
   customer_email?: string;
   customer_phone?: string;
   status: 'pending' | 'successful' | 'failed' | 'cancelled';
+  payment_gateway?: 'pawapay' | 'flutterwave' | null;
   redirect_url?: string;
   settled_at?: string;
   created_at: string;
+}
+
+interface PawaPayOption {
+  country: string;
+  country_name: string;
+  prefix: string;
+  flag?: string;
+  provider: string;
+  provider_name: string;
+  logo?: string;
+  currency: string;
+  auth_type: string;
+  status: string;
+  min_amount?: string;
+  max_amount?: string;
+  decimals?: string;
+  supported: boolean;
 }
 
 export const BenixPayCheckoutPage: React.FC = () => {
@@ -41,11 +61,19 @@ export const BenixPayCheckoutPage: React.FC = () => {
   const [error, setError] = useState('');
 
   // Payment form states
+  const [gateway, setGateway] = useState<'pawapay' | 'flutterwave'>('pawapay');
   const [paymentMethod, setPaymentMethod] = useState<'momo_mtn' | 'momo_airtel' | 'card'>('momo_mtn');
   const [phone, setPhone] = useState('');
   const [paying, setPaying] = useState(false);
   const [payMessage, setPayMessage] = useState('');
   const [payError, setPayError] = useState('');
+
+  // pawaPay multi-country destination options
+  const [pawaOptions, setPawaOptions] = useState<PawaPayOption[]>([]);
+  const [pawaOptionsLoading, setPawaOptionsLoading] = useState(false);
+  const [pawaOptionsMessage, setPawaOptionsMessage] = useState('');
+  const [pawaCountry, setPawaCountry] = useState('');
+  const [pawaProvider, setPawaProvider] = useState('');
 
   // Simulator state
   const [simulating, setSimulating] = useState(false);
@@ -74,6 +102,61 @@ export const BenixPayCheckoutPage: React.FC = () => {
   useEffect(() => {
     fetchCheckoutData();
   }, [txnId]);
+
+  // pawaPay is Mobile Money only — fall back to MTN when card is selected.
+  useEffect(() => {
+    if (gateway === 'pawapay' && paymentMethod === 'card') {
+      setPaymentMethod('momo_mtn');
+    }
+  }, [gateway, paymentMethod]);
+
+  // Load the pawaPay countries/providers enabled for this checkout currency.
+  useEffect(() => {
+    if (!txnId || !checkout || checkout.mode !== 'live' || gateway !== 'pawapay') {
+      return;
+    }
+
+    let cancelled = false;
+    const loadOptions = async () => {
+      setPawaOptionsLoading(true);
+      setPawaOptionsMessage('');
+      try {
+        const res = await fetch(`/api/v1/benixpay/checkout/${txnId}/pawapay/options`);
+        const data = await res.json();
+        if (cancelled) return;
+
+        if (data.success) {
+          const opts: PawaPayOption[] = Array.isArray(data.options) ? data.options : [];
+          setPawaOptions(opts);
+          const supported = opts.filter((o) => o.supported);
+          if (supported.length === 0) {
+            setPawaOptionsMessage(
+              data.message ||
+                (data.reason === 'not_configured'
+                  ? 'pawaPay is not configured yet.'
+                  : data.reason === 'disabled'
+                  ? 'pawaPay payments are paused by the platform administrator.'
+                  : `No pawaPay Mobile Money provider is available for ${data.currency || checkout.currency}.`)
+            );
+          } else {
+            setPawaCountry((prev) => (prev && supported.some((o) => o.country === prev) ? prev : supported[0].country));
+            setPawaProvider((prev) => (prev && supported.some((o) => o.provider === prev) ? prev : supported[0].provider));
+          }
+        } else {
+          setPawaOptionsMessage(data.error || 'Could not load pawaPay providers.');
+        }
+      } catch (e: any) {
+        if (!cancelled) setPawaOptionsMessage(e.message || 'Could not load pawaPay providers.');
+      } finally {
+        if (!cancelled) setPawaOptionsLoading(false);
+      }
+    };
+
+    loadOptions();
+    return () => {
+      cancelled = true;
+    };
+  }, [txnId, checkout?.mode, checkout?.currency, gateway]);
 
   // Handle automatic redirect countdown when transaction completes
   useEffect(() => {
@@ -145,17 +228,36 @@ export const BenixPayCheckoutPage: React.FC = () => {
     setPayError('');
     setPayMessage('');
 
+    if (gateway === 'pawapay') {
+      const chosen = pawaOptions.some(
+        (o) => o.supported && o.country === pawaCountry && o.provider === pawaProvider
+      );
+      if (!chosen) {
+        setPayError('Please select a country and Mobile Money provider supported by pawaPay.');
+        setPaying(false);
+        return;
+      }
+    }
+
     try {
+      const payload: any = { phone_number: phone, gateway };
+      if (gateway === 'pawapay') {
+        payload.country = pawaCountry;
+        payload.provider = pawaProvider;
+      } else {
+        payload.payment_method = paymentMethod;
+      }
+
       const res = await fetch(`/api/v1/benixpay/checkout/${txnId}/pay`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone_number: phone, payment_method: paymentMethod })
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
 
       if (data.success) {
         if (data.redirect) {
-          setPayMessage('Redirecting to Flutterwave to authorize the payment...');
+          setPayMessage('Redirecting to complete payment authorization...');
           window.location.href = data.redirect;
           return;
         }
@@ -204,6 +306,18 @@ export const BenixPayCheckoutPage: React.FC = () => {
   const isSandbox = checkout.mode === 'sandbox';
   const isCompleted = checkout.status === 'successful';
   const isFailed = checkout.status === 'failed' || checkout.status === 'cancelled';
+
+  const supportedPawaOptions = pawaOptions.filter((o) => o.supported);
+  const pawaCountries = Array.from(
+    supportedPawaOptions.reduce((map, o) => {
+      if (!map.has(o.country)) {
+        map.set(o.country, { country: o.country, country_name: o.country_name, prefix: o.prefix });
+      }
+      return map;
+    }, new Map<string, { country: string; country_name: string; prefix: string }>())
+  ).map(([, value]) => value);
+  const pawaCountryOptions = supportedPawaOptions.filter((o) => o.country === pawaCountry);
+  const selectedPawaOption = pawaCountryOptions.find((o) => o.provider === pawaProvider) || pawaCountryOptions[0];
 
   return (
     <div className="min-h-screen bg-[#080B11] text-white flex flex-col justify-between p-4 sm:p-6 lg:p-8 font-sans selection:bg-blue-600">
@@ -347,50 +461,165 @@ export const BenixPayCheckoutPage: React.FC = () => {
           {/* State 3: Pending Payment Form / Simulator */}
           {!isCompleted && !isFailed && (
             <div className="space-y-5">
-              {/* Payment Method Selector */}
-              <div>
-                <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block mb-2">Select Payment Method</span>
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('momo_mtn')}
-                    className={`p-3 rounded-2xl border text-xs font-bold flex flex-col items-center justify-center gap-1.5 transition-all ${
-                      paymentMethod === 'momo_mtn'
-                        ? 'bg-amber-500/15 border-amber-500 text-amber-300 shadow-md'
-                        : 'bg-[#151D2E] border-slate-800 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <Smartphone className="w-4 h-4 text-amber-400" />
-                    <span>MTN MoMo</span>
-                  </button>
+              {/* Payment Gateway Selector — pawaPay first (recommended) */}
+              {!isSandbox && (
+                <div>
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block mb-2">Choose Payment Gateway</span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setGateway('pawapay')}
+                      className={`relative p-3 rounded-2xl border text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all ${
+                        gateway === 'pawapay'
+                          ? 'bg-violet-500/15 border-violet-500 text-violet-200 shadow-md'
+                          : 'bg-[#151D2E] border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <span className="absolute top-1.5 right-2 text-[8px] font-black uppercase tracking-wider text-violet-300">Recommended</span>
+                      <Zap className="w-4 h-4 text-violet-300" />
+                      <span>pawaPay</span>
+                      <span className="text-[9px] font-medium text-slate-400">MTN / Airtel MoMo</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('momo_airtel')}
-                    className={`p-3 rounded-2xl border text-xs font-bold flex flex-col items-center justify-center gap-1.5 transition-all ${
-                      paymentMethod === 'momo_airtel'
-                        ? 'bg-rose-500/15 border-rose-500 text-rose-300 shadow-md'
-                        : 'bg-[#151D2E] border-slate-800 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <Smartphone className="w-4 h-4 text-rose-400" />
-                    <span>Airtel Money</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('card')}
-                    className={`p-3 rounded-2xl border text-xs font-bold flex flex-col items-center justify-center gap-1.5 transition-all ${
-                      paymentMethod === 'card'
-                        ? 'bg-blue-500/15 border-blue-500 text-blue-300 shadow-md'
-                        : 'bg-[#151D2E] border-slate-800 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <CreditCard className="w-4 h-4 text-blue-400" />
-                    <span>Credit Card</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setGateway('flutterwave')}
+                      className={`p-3 rounded-2xl border text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all ${
+                        gateway === 'flutterwave'
+                          ? 'bg-blue-500/15 border-blue-500 text-blue-200 shadow-md'
+                          : 'bg-[#151D2E] border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Globe className="w-4 h-4 text-blue-300" />
+                      <span>Flutterwave</span>
+                      <span className="text-[9px] font-medium text-slate-400">MoMo & Cards</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {/* Destination Selector */}
+              {gateway === 'flutterwave' || isSandbox ? (
+                <div>
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block mb-2">Select Payment Method</span>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('momo_mtn')}
+                      className={`p-3 rounded-2xl border text-xs font-bold flex flex-col items-center justify-center gap-1.5 transition-all ${
+                        paymentMethod === 'momo_mtn'
+                          ? 'bg-amber-500/15 border-amber-500 text-amber-300 shadow-md'
+                          : 'bg-[#151D2E] border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Smartphone className="w-4 h-4 text-amber-400" />
+                      <span>MTN MoMo</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('momo_airtel')}
+                      className={`p-3 rounded-2xl border text-xs font-bold flex flex-col items-center justify-center gap-1.5 transition-all ${
+                        paymentMethod === 'momo_airtel'
+                          ? 'bg-rose-500/15 border-rose-500 text-rose-300 shadow-md'
+                          : 'bg-[#151D2E] border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Smartphone className="w-4 h-4 text-rose-400" />
+                      <span>Airtel Money</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('card')}
+                      className={`p-3 rounded-2xl border text-xs font-bold flex flex-col items-center justify-center gap-1.5 transition-all ${
+                        paymentMethod === 'card'
+                          ? 'bg-blue-500/15 border-blue-500 text-blue-300 shadow-md'
+                          : 'bg-[#151D2E] border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <CreditCard className="w-4 h-4 text-blue-400" />
+                      <span>Credit Card</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">Select Country & Provider</span>
+                    <span className="text-[10px] font-bold text-violet-300">{checkout.currency}</span>
+                  </div>
+
+                  {pawaOptionsLoading ? (
+                    <div className="p-4 rounded-2xl bg-[#162032] border border-slate-800 text-xs text-slate-400 flex items-center gap-2">
+                      <div className="w-3.5 h-3.5 border-2 border-violet-400/30 border-t-violet-400 rounded-full animate-spin" />
+                      <span>Loading pawaPay Mobile Money options...</span>
+                    </div>
+                  ) : pawaOptionsMessage ? (
+                    <div className="p-4 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
+                      <span>{pawaOptionsMessage}</span>
+                    </div>
+                  ) : supportedPawaOptions.length === 0 ? (
+                    <div className="p-4 rounded-2xl bg-[#162032] border border-slate-800 text-xs text-slate-400">
+                      No pawaPay Mobile Money providers are available for this currency. Please choose Flutterwave.
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-300 block mb-1">Country</label>
+                        <select
+                          value={pawaCountry}
+                          onChange={(e) => {
+                            const country = e.target.value;
+                            setPawaCountry(country);
+                            const first = supportedPawaOptions.find((o) => o.country === country);
+                            if (first) setPawaProvider(first.provider);
+                          }}
+                          className="w-full px-4 py-2.5 rounded-xl bg-[#141B2A] border border-slate-700 text-white text-xs focus:outline-none focus:border-violet-500"
+                        >
+                          {pawaCountries.map((c) => (
+                            <option key={c.country} value={c.country}>
+                              {c.country_name} (+{c.prefix})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-300 block mb-1">Mobile Money Provider</label>
+                        <div className={`grid gap-2 ${pawaCountryOptions.length > 2 ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'}`}>
+                          {pawaCountryOptions.map((o) => (
+                            <button
+                              key={`${o.country}:${o.provider}`}
+                              type="button"
+                              onClick={() => setPawaProvider(o.provider)}
+                              className={`p-3 rounded-2xl border text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all ${
+                                pawaProvider === o.provider
+                                  ? 'bg-violet-500/15 border-violet-500 text-violet-200 shadow-md'
+                                  : 'bg-[#151D2E] border-slate-800 text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              {o.logo ? (
+                                <img src={o.logo} alt={o.provider_name} className="w-5 h-5 object-contain rounded" />
+                              ) : (
+                                <Smartphone className="w-4 h-4 text-violet-300" />
+                              )}
+                              <span>{o.provider_name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {selectedPawaOption && (
+                        <span className="text-[10px] text-slate-500 block">
+                          You will pay {checkout.currency} from your {selectedPawaOption.provider_name} wallet. A PIN prompt is sent to your phone. For card payments, choose Flutterwave.
+                        </span>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
 
               {/* Sandbox Simulator Controls */}
               {isSandbox ? (
@@ -446,7 +675,11 @@ export const BenixPayCheckoutPage: React.FC = () => {
                 <form onSubmit={handleLivePayment} className="space-y-4">
                   <div>
                     <label className="text-[11px] font-bold text-slate-300 block mb-1">
-                      {paymentMethod === 'card' ? 'Cardholder Phone Number' : `${paymentMethod === 'momo_mtn' ? 'MTN' : 'Airtel'} Phone Number`}
+                      {gateway === 'pawapay'
+                        ? `${selectedPawaOption?.provider_name || 'Mobile Money'} Phone Number${selectedPawaOption ? ` (+${selectedPawaOption.prefix})` : ''}`
+                        : paymentMethod === 'card'
+                        ? 'Cardholder Phone Number'
+                        : `${paymentMethod === 'momo_mtn' ? 'MTN' : 'Airtel'} Phone Number`}
                     </label>
                     <input
                       type="tel"
@@ -461,7 +694,7 @@ export const BenixPayCheckoutPage: React.FC = () => {
 
                   <button
                     type="submit"
-                    disabled={paying}
+                    disabled={paying || (gateway === 'pawapay' && !selectedPawaOption)}
                     className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-black text-xs flex items-center justify-center gap-2 shadow-xl shadow-blue-500/20 transition-all active:scale-95 disabled:opacity-50"
                   >
                     <Lock className="w-3.5 h-3.5" />

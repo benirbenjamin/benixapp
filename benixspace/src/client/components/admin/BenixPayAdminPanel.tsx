@@ -15,7 +15,10 @@ import {
   CheckCircle2,
   XCircle,
   FileText,
-  Eye
+  Eye,
+  Zap,
+  Globe,
+  AlertTriangle
 } from 'lucide-react';
 import { getAuthToken } from '../../services/api';
 
@@ -36,6 +39,8 @@ export const BenixPayAdminPanel: React.FC = () => {
   const [stats, setStats] = useState<BenixPayAdminStats | null>(null);
   const [merchants, setMerchants] = useState<any[]>([]);
   const [transactions, setTransactions] = useState<any[]>([]);
+  const [pawaOverview, setPawaOverview] = useState<any | null>(null);
+  const [pawaLoading, setPawaLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [txLoading, setTxLoading] = useState(false);
   const [search, setSearch] = useState('');
@@ -85,14 +90,30 @@ export const BenixPayAdminPanel: React.FC = () => {
     }
   }, []);
 
+  const loadPawaPayOverview = useCallback(async () => {
+    try {
+      setPawaLoading(true);
+      const res = await fetch('/api/benixpay/admin/pawapay/overview', { headers: authHeaders() });
+      const data = await res.json();
+      if (data.success) setPawaOverview(data);
+    } catch (err: any) {
+      console.warn('Could not load pawaPay overview:', err?.message);
+    } finally {
+      setPawaLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     const loadAll = async () => {
       setLoading(true);
       await Promise.all([loadStats(), loadMerchants(), loadTransactions()]);
       setLoading(false);
+      // Load the pawaPay dashboard separately so a slow gateway call does not
+      // block the rest of the admin panel.
+      loadPawaPayOverview();
     };
     loadAll();
-  }, [loadStats, loadMerchants, loadTransactions]);
+  }, [loadStats, loadMerchants, loadTransactions, loadPawaPayOverview]);
 
   const handleKycDecision = async (merchantId: string, approve: boolean) => {
     const action = approve ? 'approve' : 'decline';
@@ -213,6 +234,228 @@ export const BenixPayAdminPanel: React.FC = () => {
             <span className="text-[10px] text-slate-500 font-bold block">{(stats?.netSettled ?? 0).toLocaleString()} settled</span>
           </div>
         </div>
+      </div>
+
+      {/* pawaPay Gateway Dashboard */}
+      <div className="p-6 rounded-2xl bg-[#0F141F] border border-violet-500/30 space-y-5 shadow-xl">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Zap className="w-4 h-4 text-violet-400" />
+            <h3 className="text-sm font-bold text-white">pawaPay Multi-Country Gateway</h3>
+            <span className="text-[9px] font-black uppercase tracking-wider text-violet-300 bg-violet-500/10 border border-violet-500/30 px-2 py-0.5 rounded-full">Default</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <a
+              href="/admin/settings"
+              className="text-xs text-violet-300 hover:text-violet-200 flex items-center gap-1"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Configure</span>
+            </a>
+            <button
+              onClick={loadPawaPayOverview}
+              disabled={pawaLoading}
+              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
+              title="Refresh pawaPay overview"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${pawaLoading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        {pawaLoading && !pawaOverview ? (
+          <div className="p-8 text-center text-slate-400 text-xs flex items-center justify-center gap-2">
+            <RefreshCw className="w-4 h-4 animate-spin text-violet-400" />
+            <span>Loading pawaPay gateway data...</span>
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2 text-[10px] font-bold">
+              <span className={`px-2 py-0.5 rounded-full border ${
+                pawaOverview?.config?.configured
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                  : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+              }`}>
+                {pawaOverview?.config?.configured ? 'Token configured' : 'Token missing'}
+              </span>
+              <span className="px-2 py-0.5 rounded-full border bg-slate-800 border-slate-700 text-slate-300 uppercase">
+                {pawaOverview?.config?.is_live ? 'Live' : 'Sandbox'}
+              </span>
+              <span className={`px-2 py-0.5 rounded-full border ${
+                pawaOverview?.config?.enabled
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                  : 'bg-rose-500/10 border-rose-500/30 text-rose-400'
+              }`}>
+                {pawaOverview?.config?.enabled ? 'Enabled' : 'Paused'}
+              </span>
+              {pawaOverview?.config?.callback_url && (
+                <span className="px-2 py-0.5 rounded-full border bg-slate-900 border-slate-700 text-slate-400 font-mono truncate max-w-[320px]">
+                  {pawaOverview.config.callback_url}
+                </span>
+              )}
+            </div>
+
+            {pawaOverview?.gateway_error && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{pawaOverview.gateway_error}</span>
+              </div>
+            )}
+
+            {/* pawaPay KPIs */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {[
+                { label: 'pawaPay Transactions', value: Number(pawaOverview?.stats?.total || 0).toLocaleString(), hint: `${Number(pawaOverview?.stats?.gross_volume || 0).toLocaleString()} gross` },
+                { label: 'Successful', value: Number(pawaOverview?.stats?.successful || 0).toLocaleString(), hint: `${Number(pawaOverview?.stats?.failed || 0).toLocaleString()} failed` },
+                { label: 'Pending', value: Number(pawaOverview?.stats?.pending || 0).toLocaleString(), hint: 'Awaiting approval' },
+                { label: 'Settled to Wallets', value: `${Number(pawaOverview?.stats?.settled_rwf || 0).toLocaleString()} RWF`, hint: `${Number(pawaOverview?.stats?.fee_rwf || 0).toLocaleString()} RWF fees` }
+              ].map((k) => (
+                <div key={k.label} className="p-3.5 rounded-xl bg-[#0B0E14] border border-slate-800">
+                  <span className="text-[10px] text-slate-400 uppercase font-bold block">{k.label}</span>
+                  <span className="text-base font-black text-white">{k.value}</span>
+                  <span className="text-[10px] text-slate-500 font-bold block">{k.hint}</span>
+                </div>
+              ))}
+            </div>
+
+            {/* pawaPay wallet balances */}
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <Wallet className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="text-xs font-bold text-slate-300">pawaPay Wallet Balances</span>
+              </div>
+              {Array.isArray(pawaOverview?.balances) && pawaOverview.balances.length > 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                  {pawaOverview.balances.map((b: any, idx: number) => (
+                    <div key={`${b.country}-${idx}`} className="p-3 rounded-xl bg-[#0B0E14] border border-slate-800">
+                      <span className="text-[10px] text-slate-400 font-bold block">{b.country || '—'}</span>
+                      <span className="text-sm font-black text-emerald-400">{Number(b.balance || 0).toLocaleString()} {b.currency}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-[#0B0E14] border border-slate-800 text-[11px] text-slate-500">
+                  No pawaPay wallet balances available.
+                </div>
+              )}
+            </div>
+
+            {/* Enabled destinations */}
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <Globe className="w-3.5 h-3.5 text-violet-400" />
+                <span className="text-xs font-bold text-slate-300">Enabled Destinations</span>
+                <span className="text-[10px] text-slate-500">
+                  {pawaOverview?.availability?.countries?.length || 0} countries ·{' '}
+                  {pawaOverview?.availability?.operational || 0} operational /{' '}
+                  {pawaOverview?.availability?.providers || 0} providers
+                </span>
+              </div>
+              {Array.isArray(pawaOverview?.availability?.countries) && pawaOverview.availability.countries.length > 0 ? (
+                <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
+                  {pawaOverview.availability.countries.map((c: any) => (
+                    <div key={c.country} className="p-3 rounded-xl bg-[#0B0E14] border border-slate-800">
+                      <div className="flex items-center gap-2 mb-1.5">
+                        <span className="text-xs font-bold text-white">{c.country_name}</span>
+                        <span className="text-[10px] font-mono text-slate-500">{c.country} (+{c.prefix})</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {c.providers.map((p: any) => (
+                          <span
+                            key={`${c.country}:${p.provider}`}
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                              p.status === 'OPERATIONAL'
+                                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                                : 'bg-slate-800 border-slate-700 text-slate-400'
+                            }`}
+                          >
+                            {p.provider_name} · {p.currency} · {p.status}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-[#0B0E14] border border-slate-800 text-[11px] text-slate-500">
+                  No pawaPay destinations are configured on this account.
+                </div>
+              )}
+            </div>
+
+            {/* Volume by currency */}
+            {Array.isArray(pawaOverview?.currencies) && pawaOverview.currencies.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {pawaOverview.currencies.map((c: any) => (
+                  <span key={c.currency} className="text-[10px] font-bold px-2.5 py-1 rounded-xl bg-slate-900 border border-slate-700 text-slate-300">
+                    {c.currency}: {Number(c.volume || 0).toLocaleString()} ({c.successful}/{c.total})
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* Recent pawaPay transactions */}
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <CreditCard className="w-3.5 h-3.5 text-blue-400" />
+                <span className="text-xs font-bold text-slate-300">Recent pawaPay Transactions</span>
+              </div>
+              {Array.isArray(pawaOverview?.recent) && pawaOverview.recent.length > 0 ? (
+                <div className="overflow-x-auto max-h-[320px] overflow-y-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-900/60 border-b border-slate-800 text-slate-400 uppercase font-mono text-[10px] sticky top-0">
+                      <tr>
+                        <th className="p-2.5">Date</th>
+                        <th className="p-2.5">Merchant / Order</th>
+                        <th className="p-2.5">Destination</th>
+                        <th className="p-2.5">Amount</th>
+                        <th className="p-2.5">Settled</th>
+                        <th className="p-2.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {pawaOverview.recent.map((t: any) => (
+                        <tr key={t.id} className="hover:bg-slate-900/30 transition">
+                          <td className="p-2.5 text-slate-500 whitespace-nowrap">
+                            {t.created_at ? new Date(t.created_at).toLocaleDateString() : '—'}
+                          </td>
+                          <td className="p-2.5">
+                            <div className="font-bold text-white">{t.business_name || '—'}</div>
+                            <div className="text-[10px] font-mono text-slate-500">#{t.order_reference}</div>
+                          </td>
+                          <td className="p-2.5 font-mono text-[10px] text-violet-300">
+                            {String(t.payment_method || '—').replace(/^pawapay:/, '')}
+                          </td>
+                          <td className="p-2.5 font-bold text-white whitespace-nowrap">
+                            {Number(t.amount).toLocaleString()} {t.currency}
+                          </td>
+                          <td className="p-2.5 text-emerald-400 whitespace-nowrap">
+                            {t.settlement_amount != null ? `${Number(t.settlement_amount).toLocaleString()} ${t.settlement_currency || 'RWF'}` : '—'}
+                          </td>
+                          <td className="p-2.5">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                              t.status === 'successful'
+                                ? 'bg-emerald-500/20 text-emerald-400'
+                                : t.status === 'failed'
+                                ? 'bg-rose-500/20 text-rose-400'
+                                : 'bg-amber-500/20 text-amber-400'
+                            }`}>
+                              {t.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-[#0B0E14] border border-slate-800 text-[11px] text-slate-500">
+                  No pawaPay transactions yet.
+                </div>
+              )}
+            </div>
+          </>
+        )}
       </div>
 
       {/* Merchant KYC Review Table */}

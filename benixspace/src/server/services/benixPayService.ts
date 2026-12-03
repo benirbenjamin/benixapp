@@ -4,6 +4,7 @@ import https from 'https';
 import { query } from '../db/db';
 import { WalletService } from './walletService';
 import { BenixPayNotificationService } from './benixPayNotificationService';
+import { convertToRwf } from './fxService';
 
 /**
  * SSRF and Private Network Protection
@@ -131,12 +132,20 @@ export class BenixPayService {
         )
       `).catch((e) => console.warn('[BenixPay init transactions]', e.message));
 
+      // Multi-gateway columns (pawaPay + Flutterwave). ALTERs keep existing deployments compatible.
+      await query(`ALTER TABLE benixpay_transactions ADD COLUMN IF NOT EXISTS payment_gateway VARCHAR(30)`).catch(() => {});
+      await query(`ALTER TABLE benixpay_transactions ADD COLUMN IF NOT EXISTS pawapay_deposit_id VARCHAR(255)`).catch(() => {});
+      await query(`ALTER TABLE benixpay_transactions ADD COLUMN IF NOT EXISTS settlement_amount NUMERIC(15,2)`).catch(() => {});
+      await query(`ALTER TABLE benixpay_transactions ADD COLUMN IF NOT EXISTS settlement_currency VARCHAR(10)`).catch(() => {});
+      await query(`ALTER TABLE benixpay_transactions ADD COLUMN IF NOT EXISTS fx_rate NUMERIC(18,6)`).catch(() => {});
+
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_merchants_user ON benixpay_merchants(user_id)`).catch(() => {});
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_merchants_test_pub ON benixpay_merchants(test_public_key)`).catch(() => {});
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_merchants_live_pub ON benixpay_merchants(live_public_key)`).catch(() => {});
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_txn_merchant ON benixpay_transactions(merchant_id)`).catch(() => {});
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_txn_flw_ref ON benixpay_transactions(flw_ref)`).catch(() => {});
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_txn_status ON benixpay_transactions(status)`).catch(() => {});
+      await query(`CREATE INDEX IF NOT EXISTS idx_bp_txn_pawapay ON benixpay_transactions(pawapay_deposit_id)`).catch(() => {});
       this.tablesReady = true;
     } catch (err: any) {
       console.warn('[BenixPay ensureTables]', err.message);
@@ -393,15 +402,46 @@ export class BenixPayService {
 
     const settledTxn = updateRes.rows[0];
 
-    // 2. Fetch Merchant profile
+    // 2. Convert non-RWF collections into RWF for the merchant wallet.
+    //    pawaPay can collect in many local currencies while BenixPay wallets
+    //    are RWF-denominated, so settlement needs an FX conversion.
+    let settlementAmount = Number(settledTxn.net_amount);
+    let settlementCurrency = settledTxn.currency || 'RWF';
+    let fxRate = 1;
+    if (settlementCurrency !== 'RWF') {
+      try {
+        const converted = await convertToRwf(settlementAmount, settlementCurrency);
+        settlementAmount = converted.amount;
+        settlementCurrency = converted.currency;
+        fxRate = converted.rate;
+      } catch (err: any) {
+        console.warn('[BenixPay FX] Conversion failed, crediting original amount:', err?.message);
+      }
+    }
+
+    await query(
+      `UPDATE benixpay_transactions
+       SET settlement_amount = $1, settlement_currency = $2, fx_rate = $3
+       WHERE id = $4`,
+      [settlementAmount, settlementCurrency, fxRate, settledTxn.id]
+    ).catch(() => {});
+
+    const settledTxnWithSettlement = {
+      ...settledTxn,
+      settlement_amount: settlementAmount,
+      settlement_currency: settlementCurrency,
+      fx_rate: fxRate
+    };
+
+    // 3. Fetch Merchant profile
     const mRes = await query('SELECT * FROM benixpay_merchants WHERE id = $1', [settledTxn.merchant_id]);
     const merchant = mRes.rows[0];
 
-    // 3. Atomically Credit Merchant's Central Wallet (Only in live mode or simulation log)
+    // 4. Atomically Credit Merchant's Central Wallet (Only in live mode or simulation log)
     if (settledTxn.mode === 'live') {
       await WalletService.credit(
         merchant.user_id,
-        Number(settledTxn.net_amount),
+        settlementAmount,
         'benixPay',
         'merchant_settlement',
         `Benix Pay: ${merchant.business_name} (Order #${settledTxn.order_reference})`,
@@ -410,25 +450,28 @@ export class BenixPayService {
           transactionId: settledTxn.id,
           orderReference: settledTxn.order_reference,
           feeAmount: settledTxn.fee_amount,
-          grossAmount: settledTxn.amount
+          grossAmount: settledTxn.amount,
+          originalCurrency: settledTxn.currency,
+          settlementCurrency,
+          fxRate
         }
       );
     }
 
-    // 4. Dispatch Multi-Channel Notifications (In-App, Native Web Push, HTML Email Receipts)
+    // 5. Dispatch Multi-Channel Notifications (In-App, Native Web Push, HTML Email Receipts)
     await BenixPayNotificationService.notifyPaymentSuccess({
       merchant,
-      transaction: settledTxn
+      transaction: settledTxnWithSettlement
     });
 
-    // 5. Fire Outbound Signed Webhook to Merchant
+    // 6. Fire Outbound Signed Webhook to Merchant
     if (merchant.webhook_url && isSafeWebhookUrl(merchant.webhook_url)) {
-      this.dispatchWebhook(merchant, 'payment.successful', settledTxn).catch((err) => {
+      this.dispatchWebhook(merchant, 'payment.successful', settledTxnWithSettlement).catch((err) => {
         console.warn('[BenixPay Webhook Dispatch Error]', err.message);
       });
     }
 
-    return { success: true, transaction: settledTxn };
+    return { success: true, transaction: settledTxnWithSettlement };
   }
 
   /**

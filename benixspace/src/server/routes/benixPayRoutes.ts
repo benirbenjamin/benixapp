@@ -9,6 +9,17 @@ import {
   maskSecretKey
 } from '../services/benixPayService';
 import { BenixPayNotificationService } from '../services/benixPayNotificationService';
+import {
+  getPawaPayConfig,
+  normalizePawaPayPhone,
+  predictPawaPayProvider,
+  initiatePawaPayDeposit,
+  checkPawaPayDepositStatus,
+  getPawaPayDepositOptions,
+  getPawaPayWalletBalances,
+  testPawaPayConnection,
+  PawaPayDepositOption
+} from '../services/pawaPayService';
 
 export const benixPayRouter = Router();
 
@@ -199,7 +210,21 @@ benixPayRouter.get('/api/v1/benixpay/checkout/:id', async (req: Request, res: Re
       return res.status(404).json({ success: false, error: 'Checkout session not found or expired.' });
     }
 
-    const t = resTxn.rows[0];
+    let t = resTxn.rows[0];
+
+    // Reconcile pending pawaPay deposits with pawaPay (in case the callback is delayed).
+    if (t.status === 'pending' && t.payment_gateway === 'pawapay' && t.pawapay_deposit_id) {
+      await syncPawaPayTransaction(t.id);
+      const refreshed = await query(
+        `SELECT t.*, m.business_name, m.business_email, m.is_live_enabled
+         FROM benixpay_transactions t
+         JOIN benixpay_merchants m ON t.merchant_id = m.id
+         WHERE t.id = $1`,
+        [txnId]
+      );
+      if (refreshed.rowCount > 0) t = refreshed.rows[0];
+    }
+
     return res.json({
       success: true,
       checkout: {
@@ -215,6 +240,7 @@ benixPayRouter.get('/api/v1/benixpay/checkout/:id', async (req: Request, res: Re
         customer_email: t.customer_email,
         customer_phone: t.customer_phone,
         status: t.status,
+        payment_gateway: t.payment_gateway || null,
         redirect_url: t.redirect_url,
         settled_at: t.settled_at,
         created_at: t.created_at
@@ -314,12 +340,144 @@ function flutterwaveRequest(method: 'GET' | 'POST', pathName: string, secret: st
 }
 
 /**
+ * Reconcile a pending pawaPay transaction with pawaPay's API.
+ *
+ * pawaPay is asynchronous, and callbacks can be delayed or missed. The hosted
+ * checkout polls this function so the transaction settles even if the webhook
+ * never arrives. Throttled per transaction to avoid hammering pawaPay.
+ */
+const PAWAPAY_SYNC_THROTTLE_MS = 8000;
+const pawapayLastSync = new Map<string, number>();
+
+async function syncPawaPayTransaction(transactionId: string): Promise<any | null> {
+  const txnRes = await query('SELECT * FROM benixpay_transactions WHERE id = $1', [transactionId]);
+  if (txnRes.rowCount === 0) return null;
+
+  const txn = txnRes.rows[0];
+  if (txn.status !== 'pending' || !txn.pawapay_deposit_id) return txn;
+
+  const now = Date.now();
+  const last = pawapayLastSync.get(transactionId) || 0;
+  if (now - last < PAWAPAY_SYNC_THROTTLE_MS) return txn;
+  pawapayLastSync.set(transactionId, now);
+
+  try {
+    const config = await getPawaPayConfig();
+    if (!config.configured) return txn;
+
+    const result = await checkPawaPayDepositStatus(txn.pawapay_deposit_id, config);
+    if (result.status !== 'FOUND' || !result.data) return txn;
+
+    const data = result.data;
+    const providerRef = data.providerTransactionId || data.depositId || txn.pawapay_deposit_id;
+
+    if (data.status === 'COMPLETED') {
+      await BenixPayService.settleTransaction({
+        transactionId: txn.id,
+        flwRef: String(providerRef),
+        paymentMethod: data.payer?.accountDetails?.provider || 'pawapay'
+      });
+    } else if (data.status === 'FAILED') {
+      await BenixPayService.failTransaction({
+        transactionId: txn.id,
+        status: 'failed',
+        reason: data.failureReason?.failureMessage || 'Payment failed at pawaPay'
+      });
+    }
+  } catch (err: any) {
+    console.warn('[BenixPay pawaPay sync]', err?.message);
+  }
+
+  const refreshed = await query('SELECT * FROM benixpay_transactions WHERE id = $1', [transactionId]);
+  return refreshed.rows[0] || txn;
+}
+
+/**
+ * GET /api/v1/benixpay/checkout/:id/pawapay/options
+ * Lists the pawaPay countries/providers enabled for this checkout's currency.
+ * Used by the hosted checkout to render the multi-country selector.
+ */
+benixPayRouter.get('/api/v1/benixpay/checkout/:id/pawapay/options', async (req: Request, res: Response) => {
+  try {
+    await BenixPayService.ensureTables();
+    const txnId = String(req.params.id);
+    const resTxn = await query(
+      'SELECT id, currency, mode, status FROM benixpay_transactions WHERE id = $1',
+      [txnId]
+    );
+    if (resTxn.rowCount === 0) {
+      return res.status(404).json({ success: false, error: 'Checkout session not found.' });
+    }
+
+    const txn = resTxn.rows[0];
+    const currency = String(txn.currency || 'RWF').toUpperCase();
+    const config = await getPawaPayConfig();
+
+    if (!config.configured || !config.enabled) {
+      return res.json({
+        success: true,
+        available: false,
+        currency,
+        mode: txn.mode,
+        options: [],
+        reason: !config.configured ? 'not_configured' : 'disabled'
+      });
+    }
+
+    let rawOptions: PawaPayDepositOption[] = [];
+    try {
+      rawOptions = await getPawaPayDepositOptions(config, currency);
+    } catch (err: any) {
+      return res.json({
+        success: true,
+        available: false,
+        currency,
+        mode: txn.mode,
+        options: [],
+        reason: 'gateway_unavailable',
+        message: err.message || 'Could not load pawaPay providers.'
+      });
+    }
+
+    const options = rawOptions.map((o) => ({
+      country: o.country,
+      country_name: o.country_name,
+      prefix: o.prefix,
+      flag: o.flag,
+      provider: o.provider,
+      provider_name: o.provider_name,
+      logo: o.logo,
+      currency: o.currency,
+      auth_type: o.auth_type,
+      status: o.status,
+      min_amount: o.min_amount,
+      max_amount: o.max_amount,
+      decimals: o.decimals,
+      supported: o.status === 'OPERATIONAL' && o.auth_type === 'PROVIDER_AUTH'
+    }));
+
+    const available = options.some((o) => o.supported);
+    return res.json({
+      success: true,
+      available,
+      currency,
+      mode: txn.mode,
+      options,
+      reason: available ? null : 'no_providers'
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
  * POST /api/v1/benixpay/checkout/:id/pay
- * Live Payment Initiation via Flutterwave Master Aggregation
+ * Live Payment Initiation via pawaPay (default) or Flutterwave
  */
 benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000), async (req: Request, res: Response) => {
   try {
     const txnId = String(req.params.id);
+    await BenixPayService.ensureTables();
     const { phone_number, payment_method = 'momo_mtn' } = req.body;
 
     const resTxn = await query(
@@ -347,6 +505,236 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
         requires_simulation: true,
         message: 'Sandbox transaction. Use the simulation controls to trigger test outcomes.'
       });
+    }
+
+    // Route to the customer's chosen gateway. pawaPay is the default/first
+    // option when configured; legacy callers without a gateway fall back to
+    // Flutterwave so existing integrations keep working.
+    const requestedGateway = String(req.body.gateway || '').toLowerCase();
+    let gateway: 'pawapay' | 'flutterwave';
+    if (requestedGateway === 'flutterwave' || requestedGateway === 'pawapay') {
+      gateway = requestedGateway;
+    } else {
+      const implicitConfig = await getPawaPayConfig();
+      gateway = implicitConfig.configured && implicitConfig.enabled ? 'pawapay' : 'flutterwave';
+    }
+
+    await query(
+      'UPDATE benixpay_transactions SET payment_gateway = $1, updated_at = NOW() WHERE id = $2 AND status = $3',
+      [gateway, txn.id, 'pending']
+    ).catch(() => {});
+
+    if (gateway === 'pawapay') {
+      try {
+        const config = await getPawaPayConfig();
+        if (!config.enabled) {
+          return res.status(400).json({ success: false, error: 'pawaPay payments are currently paused by the platform administrator.' });
+        }
+        if (!config.configured) {
+          return res.status(500).json({ success: false, error: 'pawaPay is not configured yet. Please contact support or pay with Flutterwave.' });
+        }
+
+        const currency = String(txn.currency || 'RWF').toUpperCase();
+
+        // Ask pawaPay which providers/countries are enabled for this currency.
+        let options: PawaPayDepositOption[] = [];
+        try {
+          options = await getPawaPayDepositOptions(config, currency);
+        } catch (err: any) {
+          return res.status(503).json({
+            success: false,
+            error: `Could not load pawaPay providers: ${err.message || 'gateway unavailable'}`
+          });
+        }
+
+        // Only PIN/USSD providers are offered in this inline flow. Redirect
+        // (Wave) and pre-auth (Orange BF) providers are excluded — customers
+        // can use Flutterwave for those.
+        const operational = options.filter(
+          (o) => o.status === 'OPERATIONAL' && o.auth_type === 'PROVIDER_AUTH'
+        );
+        if (operational.length === 0) {
+          return res.status(400).json({
+            success: false,
+            error: `pawaPay has no active Mobile Money provider for ${currency} payments. Please choose Flutterwave.`
+          });
+        }
+
+        const requestedCountry = String(req.body.country || '').toUpperCase();
+        const requestedProvider = String(req.body.provider || '').toUpperCase();
+
+        let option = operational.find(
+          (o) =>
+            (!requestedProvider || o.provider === requestedProvider) &&
+            (!requestedCountry || o.country === requestedCountry)
+        );
+        // If only the country was supplied, use its first operational provider.
+        if (!option && requestedCountry && !requestedProvider) {
+          option = operational.find((o) => o.country === requestedCountry);
+        }
+        // Legacy/simple clients: allow auto-selection when there is only one.
+        if (!option && !requestedCountry && !requestedProvider && operational.length === 1) {
+          option = operational[0];
+        }
+
+        if (!option) {
+          return res.status(400).json({
+            success: false,
+            error: 'Please choose a country and Mobile Money provider for pawaPay.',
+            options: operational.map((o) => ({
+              country: o.country,
+              country_name: o.country_name,
+              prefix: o.prefix,
+              provider: o.provider,
+              provider_name: o.provider_name,
+              currency: o.currency
+            }))
+          });
+        }
+
+        // Safety: if a previous pawaPay attempt exists, reconcile it before
+        // starting a new deposit so a timed-out request can never double-charge.
+        if (txn.pawapay_deposit_id) {
+          let existing: any = null;
+          try {
+            existing = await checkPawaPayDepositStatus(txn.pawapay_deposit_id, config);
+          } catch {
+            return res.status(409).json({
+              success: false,
+              error: 'A previous pawaPay attempt could not be confirmed. Please wait a moment and retry, or choose Flutterwave.'
+            });
+          }
+
+          if (existing?.status === 'FOUND' && existing.data) {
+            const existingStatus = String(existing.data.status || '').toUpperCase();
+            if (existingStatus === 'COMPLETED') {
+              await BenixPayService.settleTransaction({
+                transactionId: txn.id,
+                flwRef: String(existing.data.providerTransactionId || existing.data.depositId || txn.pawapay_deposit_id),
+                paymentMethod: existing.data.payer?.accountDetails?.provider || 'pawapay'
+              });
+              return res.json({
+                success: true,
+                status: 'successful',
+                gateway: 'pawapay',
+                already_paid: true,
+                message: 'Payment already completed successfully.'
+              });
+            }
+
+            if (existingStatus !== 'FAILED') {
+              // ACCEPTED / PROCESSING / IN_RECONCILIATION — do not start another deposit.
+              return res.json({
+                success: true,
+                status: 'pending',
+                gateway: 'pawapay',
+                deposit_id: txn.pawapay_deposit_id,
+                pawapay_status: existingStatus || null,
+                message: 'A payment request is already in progress. Approve the prompt on your phone.'
+              });
+            }
+          }
+
+          // FAILED or NOT_FOUND — safe to clear and issue a fresh deposit.
+          await query(
+            'UPDATE benixpay_transactions SET pawapay_deposit_id = NULL, updated_at = NOW() WHERE id = $1 AND status = $2',
+            [txn.id, 'pending']
+          ).catch(() => {});
+        }
+
+        const phone = normalizePawaPayPhone(phone_number || txn.customer_phone, option.prefix);
+        let provider = option.provider;
+
+        // Ask pawaPay to validate the MSISDN and predict the operator. If the
+        // prediction maps to an enabled provider for this currency we use it,
+        // otherwise we keep the customer's selection.
+        const prediction = await predictPawaPayProvider(phone, config);
+        if (prediction?.provider) {
+          const predictedOption = operational.find(
+            (o) =>
+              o.provider === prediction.provider &&
+              (!prediction.country || o.country === prediction.country)
+          );
+          if (predictedOption) {
+            option = predictedOption;
+            provider = predictedOption.provider;
+          }
+        }
+
+        const rawAmount = Number(txn.customer_charged_amount || txn.amount);
+        const minAmount = Number(option.min_amount || 0);
+        const maxAmount = Number(option.max_amount || Number.MAX_SAFE_INTEGER);
+        if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+          return res.status(400).json({ success: false, error: 'Invalid transaction amount.' });
+        }
+        if (rawAmount < minAmount || rawAmount > maxAmount) {
+          return res.status(400).json({
+            success: false,
+            error: `Amount must be between ${minAmount.toLocaleString()} and ${maxAmount.toLocaleString()} ${currency} for ${option.provider_name}.`
+          });
+        }
+
+        // RWF and most mobile money wallets do not support decimals.
+        const amountValue = option.decimals === 'NONE'
+          ? Math.round(rawAmount)
+          : Math.round(rawAmount * 100) / 100;
+        if (amountValue <= 0) {
+          return res.status(400).json({ success: false, error: 'Amount is too small for this provider.' });
+        }
+        const amount = String(amountValue);
+        const depositId = crypto.randomUUID();
+
+        // Persist the depositId BEFORE initiating — pawaPay requires this so
+        // the payment can always be reconciled, even on network errors.
+        await query(
+          `UPDATE benixpay_transactions
+           SET pawapay_deposit_id = $1, payment_gateway = $2, payment_method = $3, updated_at = NOW()
+           WHERE id = $4 AND status = $5`,
+          [depositId, 'pawapay', `pawapay:${provider}`, txn.id, 'pending']
+        ).catch(() => {});
+
+        const result = await initiatePawaPayDeposit({
+          config,
+          depositId,
+          phoneNumber: prediction?.phoneNumber || phone,
+          provider,
+          amount,
+          currency,
+          customerMessage: 'Benix Pay',
+          clientReferenceId: txn.order_reference,
+          metadata: { orderId: txn.order_reference }
+        });
+
+        if (result.status === 'REJECTED') {
+          // No funds moved — clear the deposit id so the customer can retry.
+          await query(
+            'UPDATE benixpay_transactions SET pawapay_deposit_id = NULL, updated_at = NOW() WHERE id = $1 AND status = $2',
+            [txn.id, 'pending']
+          ).catch(() => {});
+          return res.status(400).json({
+            success: false,
+            error: result.failureReason?.failureMessage || 'pawaPay rejected the payment request.',
+            pawapay_failure: result.failureReason || null
+          });
+        }
+
+        return res.json({
+          success: true,
+          status: 'pending',
+          gateway: 'pawapay',
+          deposit_id: depositId,
+          provider,
+          country: option.country,
+          phone_number: prediction?.phoneNumber || phone,
+          pawapay_status: result.status,
+          message:
+            result.status === 'DUPLICATE_IGNORED'
+              ? 'Payment request is already in progress. Approve the prompt on your phone.'
+              : 'Payment prompt sent. Approve with your Mobile Money PIN.'
+        });
+      } catch (err: any) {
+        return res.status(400).json({ success: false, error: err.message || 'pawaPay payment initiation failed.' });
+      }
     }
 
     // Live Mode: resolve the Flutterwave secret key (never use a test key in live mode)
@@ -520,6 +908,88 @@ benixPayRouter.post('/api/webhooks/benixpay/flutterwave', async (req: Request, r
     return res.status(200).send('Webhook processed');
   } catch (err: any) {
     console.error('[BenixPay FLW Webhook Error]', err);
+    return res.status(500).send('Internal error');
+  }
+});
+
+/**
+ * POST /api/webhooks/benixpay/pawapay
+ * pawaPay deposit callback listener for Benix Pay.
+ *
+ * Configure this URL in the pawaPay dashboard (Callback URLs). If a shared
+ * secret is set via PAWAPAY_WEBHOOK_SECRET, it must be provided as either the
+ * `x-pawapay-secret` header or a `?secret=` query parameter.
+ */
+benixPayRouter.post('/api/webhooks/benixpay/pawapay', async (req: Request, res: Response) => {
+  try {
+    await BenixPayService.ensureTables();
+    const expectedSecret = (process.env.PAWAPAY_WEBHOOK_SECRET || '').trim();
+    if (expectedSecret) {
+      const provided = String(req.get('x-pawapay-secret') || req.query.secret || '').trim();
+      const a = Buffer.from(provided);
+      const b = Buffer.from(expectedSecret);
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        console.warn('[BenixPay pawaPay Webhook] Invalid secret received.');
+        return res.status(401).send('Invalid signature');
+      }
+    }
+
+    const body = req.body || {};
+    const depositId = body?.depositId;
+    if (!depositId) {
+      return res.status(200).send('Missing depositId, ignored');
+    }
+
+    const txnRes = await query('SELECT * FROM benixpay_transactions WHERE pawapay_deposit_id = $1', [depositId]);
+    if (txnRes.rowCount === 0) {
+      // Not one of ours (or an older attempt id) — acknowledge so pawaPay stops retrying.
+      return res.status(200).send('Unknown deposit, ignored');
+    }
+
+    const txn = txnRes.rows[0];
+    let status = String(body?.status || '').toUpperCase();
+    let providerRef = body?.providerTransactionId || depositId;
+    let provider = body?.payer?.accountDetails?.provider || 'pawapay';
+    let failureMessage = body?.failureReason?.failureMessage;
+
+    // Never trust an unsigned payload alone: confirm the final status with
+    // pawaPay before moving any money. This also makes forged callbacks inert.
+    try {
+      const config = await getPawaPayConfig();
+      if (config.configured) {
+        const verified = await checkPawaPayDepositStatus(depositId, config);
+        if (verified.status === 'NOT_FOUND') {
+          return res.status(200).send('Deposit not found at pawaPay, ignored');
+        }
+        if (verified.data) {
+          status = String(verified.data.status || status).toUpperCase();
+          providerRef = verified.data.providerTransactionId || providerRef;
+          provider = verified.data.payer?.accountDetails?.provider || provider;
+          failureMessage = verified.data.failureReason?.failureMessage || failureMessage;
+        }
+      }
+    } catch (err: any) {
+      console.warn('[BenixPay pawaPay Webhook] Status verification failed:', err?.message);
+    }
+
+    if (status === 'COMPLETED') {
+      await BenixPayService.settleTransaction({
+        transactionId: txn.id,
+        flwRef: String(providerRef),
+        paymentMethod: provider
+      });
+    } else if (status === 'FAILED') {
+      await BenixPayService.failTransaction({
+        transactionId: txn.id,
+        status: 'failed',
+        reason: failureMessage || 'Payment failed at pawaPay'
+      });
+    }
+    // PROCESSING / IN_RECONCILIATION → leave pending; polling reconciles shortly.
+
+    return res.status(200).send('Callback processed');
+  } catch (err: any) {
+    console.error('[BenixPay pawaPay Webhook Error]', err);
     return res.status(500).send('Internal error');
   }
 });
@@ -938,6 +1408,214 @@ benixPayRouter.get('/api/benixpay/admin/transactions', authenticateToken, requir
 
     const txns = await query(sql, params);
     return res.json({ success: true, transactions: txns.rows });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// =========================================================================
+// 5. PAWAPAY GATEWAY ADMIN SETTINGS
+// =========================================================================
+
+/**
+ * GET /api/admin/settings/pawapay
+ */
+benixPayRouter.get('/api/admin/settings/pawapay', authenticateToken, requireAdminRole, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const config = await getPawaPayConfig();
+    const appBase = (process.env.APP_URL || 'https://www.benix.space').replace(/\/+$/, '');
+    return res.json({
+      success: true,
+      settings: {
+        enabled: config.enabled,
+        token: config.token ? '••••••••••••••••' : '',
+        is_live: config.isLive,
+        configured: config.configured,
+        base_url: config.baseUrl,
+        callback_url: `${appBase}/api/webhooks/benixpay/pawapay`
+      }
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/admin/settings/pawapay
+ * Saves the pawaPay API token and environment. The token is stored in the
+ * shared payment_settings table (id = 'pawapay', secret_key = token).
+ */
+benixPayRouter.post('/api/admin/settings/pawapay', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { api_token, token, is_live, enabled } = req.body || {};
+    const incomingToken = String(api_token || token || '').trim();
+
+    await query(`
+      CREATE TABLE IF NOT EXISTS payment_settings (
+        id VARCHAR(50) PRIMARY KEY,
+        provider VARCHAR(50) NOT NULL,
+        public_key TEXT,
+        secret_key TEXT,
+        encryption_key TEXT,
+        is_live BOOLEAN DEFAULT FALSE,
+        enabled BOOLEAN DEFAULT TRUE,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      )
+    `).catch(() => {});
+
+    const existing = await query("SELECT secret_key FROM payment_settings WHERE id = 'pawapay' LIMIT 1").catch(() => ({ rowCount: 0, rows: [] as any[] }));
+    const isMasked = (val?: string) => !val || /^[•\*]+$/.test(val.trim());
+    const finalToken = !isMasked(incomingToken)
+      ? incomingToken
+      : (existing.rows[0]?.secret_key || process.env.PAWAPAY_API_TOKEN || null);
+
+    await query(
+      `INSERT INTO payment_settings (id, provider, public_key, secret_key, is_live, enabled, updated_at)
+       VALUES ('pawapay', 'pawapay', NULL, $1, $2, $3, CURRENT_TIMESTAMP)
+       ON CONFLICT (id) DO UPDATE SET
+         secret_key = COALESCE($1, payment_settings.secret_key),
+         is_live = COALESCE($2, payment_settings.is_live),
+         enabled = COALESCE($3, payment_settings.enabled),
+         updated_at = CURRENT_TIMESTAMP`,
+      [finalToken, !!is_live, enabled !== false]
+    );
+
+    return res.json({ success: true, message: 'pawaPay settings saved successfully.' });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/admin/settings/pawapay/test
+ */
+benixPayRouter.post('/api/admin/settings/pawapay/test', authenticateToken, requireAdminRole, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const config = await getPawaPayConfig();
+    if (!config.configured) {
+      return res.json({ success: false, message: 'No pawaPay API token configured.' });
+    }
+    const result = await testPawaPayConnection(config);
+    return res.json({ success: result.ok, message: result.message });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+/**
+ * GET /api/benixpay/admin/pawapay/overview
+ * Admin dashboard: gateway status, wallet balances, enabled destinations and
+ * pawaPay transaction KPIs.
+ */
+benixPayRouter.get('/api/benixpay/admin/pawapay/overview', authenticateToken, requireAdminRole, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    await BenixPayService.ensureTables();
+    const config = await getPawaPayConfig();
+    const appBase = (process.env.APP_URL || 'https://www.benix.space').replace(/\/+$/, '');
+
+    let balances: any[] = [];
+    let gatewayError: string | null = null;
+    let availability = {
+      countries: [] as any[],
+      providers: 0,
+      operational: 0,
+      unavailable: 0
+    };
+
+    if (config.configured) {
+      try {
+        balances = await getPawaPayWalletBalances(config);
+      } catch (err: any) {
+        gatewayError = err.message || 'Could not load pawaPay balances.';
+      }
+
+      try {
+        const allOptions = await getPawaPayDepositOptions(config);
+        const byCountry = new Map<string, any>();
+        for (const o of allOptions) {
+          if (!byCountry.has(o.country)) {
+            byCountry.set(o.country, {
+              country: o.country,
+              country_name: o.country_name,
+              prefix: o.prefix,
+              flag: o.flag,
+              providers: [] as any[]
+            });
+          }
+          byCountry.get(o.country)!.providers.push({
+            provider: o.provider,
+            provider_name: o.provider_name,
+            currency: o.currency,
+            status: o.status,
+            auth_type: o.auth_type
+          });
+        }
+        availability = {
+          countries: Array.from(byCountry.values()),
+          providers: allOptions.length,
+          operational: allOptions.filter((o) => o.status === 'OPERATIONAL').length,
+          unavailable: allOptions.filter((o) => o.status !== 'OPERATIONAL').length
+        };
+      } catch (err: any) {
+        gatewayError = gatewayError || err.message || 'Could not load pawaPay configuration.';
+      }
+    }
+
+    const statsRes = await query(`
+      SELECT
+        COUNT(*)::int as total,
+        COUNT(*) FILTER (WHERE status = 'successful')::int as successful,
+        COUNT(*) FILTER (WHERE status = 'pending')::int as pending,
+        COUNT(*) FILTER (WHERE status = 'failed')::int as failed,
+        COALESCE(SUM(CASE WHEN status = 'successful' THEN settlement_amount ELSE 0 END), 0)::float as settled_rwf,
+        COALESCE(SUM(CASE WHEN status = 'successful' THEN fee_amount * COALESCE(fx_rate, 1) ELSE 0 END), 0)::float as fee_rwf,
+        COALESCE(SUM(CASE WHEN status = 'successful' THEN amount ELSE 0 END), 0)::float as gross_volume
+      FROM benixpay_transactions
+      WHERE payment_gateway = 'pawapay'
+    `).catch(() => ({
+      rows: [{ total: 0, successful: 0, pending: 0, failed: 0, settled_rwf: 0, fee_rwf: 0, gross_volume: 0 }]
+    }));
+
+    const currenciesRes = await query(`
+      SELECT currency,
+             COUNT(*)::int as total,
+             COUNT(*) FILTER (WHERE status = 'successful')::int as successful,
+             COALESCE(SUM(CASE WHEN status = 'successful' THEN amount ELSE 0 END), 0)::float as volume
+      FROM benixpay_transactions
+      WHERE payment_gateway = 'pawapay'
+      GROUP BY currency
+      ORDER BY total DESC
+    `).catch(() => ({ rows: [] as any[] }));
+
+    const recentRes = await query(`
+      SELECT t.id, t.mode, t.order_reference, t.amount, t.currency, t.fee_amount, t.net_amount,
+             t.settlement_amount, t.settlement_currency, t.status, t.payment_method,
+             t.pawapay_deposit_id, t.created_at, t.settled_at, t.failure_reason,
+             m.business_name
+      FROM benixpay_transactions t
+      LEFT JOIN benixpay_merchants m ON t.merchant_id = m.id
+      WHERE t.payment_gateway = 'pawapay'
+      ORDER BY t.created_at DESC
+      LIMIT 25
+    `).catch(() => ({ rows: [] as any[] }));
+
+    return res.json({
+      success: true,
+      config: {
+        configured: config.configured,
+        enabled: config.enabled,
+        is_live: config.isLive,
+        base_url: config.baseUrl,
+        callback_url: `${appBase}/api/webhooks/benixpay/pawapay`,
+        token_masked: config.token ? maskSecretKey(config.token) : ''
+      },
+      balances,
+      availability,
+      stats: statsRes.rows[0] || {},
+      currencies: currenciesRes.rows,
+      recent: recentRes.rows,
+      gateway_error: gatewayError
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
   }

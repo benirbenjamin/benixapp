@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 
 export const AdminSettingsPage: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'branding' | 'contacts' | 'adsense' | 'smm' | 'drive' | 'flutterwave' | 'email' | 'modules' | 'database'>('branding');
+  const [activeTab, setActiveTab] = useState<'branding' | 'contacts' | 'adsense' | 'smm' | 'drive' | 'pawapay' | 'flutterwave' | 'email' | 'modules' | 'database'>('branding');
 
   // 1. Branding & Image Assets
   const [branding, setBranding] = useState({
@@ -388,6 +388,17 @@ export const AdminSettingsPage: React.FC = () => {
     test_result: ''
   });
 
+  // 5b. pawaPay Payment Gateway Configuration
+  const [pawapay, setPawapay] = useState({
+    enabled: true,
+    token: '',
+    is_live: false,
+    configured: false,
+    callback_url: '',
+    testing: false,
+    test_result: ''
+  });
+
   // 6. Resend & Email Relay
   const [emailConfig, setEmailConfig] = useState({
     resend_api_key: 're_****************************',
@@ -597,6 +608,25 @@ export const AdminSettingsPage: React.FC = () => {
         })
         .catch(() => {});
 
+      fetch('/api/admin/settings/pawapay', {
+        headers: { Authorization: `Bearer ${token}` }
+      })
+        .then((r) => r.json())
+        .then((data) => {
+          const cfg = data?.settings || data;
+          if (cfg) {
+            setPawapay((p) => ({
+              ...p,
+              token: cfg.token ? '••••••••••••••••' : p.token,
+              is_live: !!cfg.is_live,
+              enabled: cfg.enabled !== false,
+              configured: !!cfg.configured,
+              callback_url: cfg.callback_url || p.callback_url
+            }));
+          }
+        })
+        .catch(() => {});
+
       fetch('/api/admin/settings/storage', {
         headers: { Authorization: `Bearer ${token}` }
       })
@@ -752,6 +782,18 @@ export const AdminSettingsPage: React.FC = () => {
             body: JSON.stringify(flutterwave)
           }).catch(() => {});
         }
+
+        // 4b. Sync pawaPay payment gateway credentials
+        if (pawapay?.token) {
+          await fetch('/api/admin/settings/pawapay', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({ api_token: pawapay.token, is_live: pawapay.is_live, enabled: pawapay.enabled })
+          }).catch(() => {});
+        }
       }
 
       setSuccess('All platform configurations, AdSense variables, Drive setup, and footer contacts saved successfully!');
@@ -769,6 +811,7 @@ export const AdminSettingsPage: React.FC = () => {
     { key: 'adsense', label: 'Google AdSense Monetization', icon: DollarSign },
     { key: 'smm', label: 'Buy Views on youtube and more (SMM)', icon: Zap },
     { key: 'drive', label: 'Google Drive Multi-Storage', icon: HardDrive },
+    { key: 'pawapay', label: 'pawaPay Payment Gateway', icon: Zap },
     { key: 'flutterwave', label: 'Flutterwave Payment Gateway', icon: ShieldCheck },
     { key: 'email', label: 'Resend & Email Relay', icon: Mail },
     { key: 'modules', label: 'All Apps Control & Configuration', icon: Building2 },
@@ -2049,6 +2092,143 @@ export const AdminSettingsPage: React.FC = () => {
                     </button>
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5A: PAWAPAY PAYMENT GATEWAY (DEFAULT GATEWAY) */}
+          {activeTab === 'pawapay' && (
+            <div className="rounded-3xl p-6 sm:p-8 border border-slate-800 bg-[#131926] shadow-xl space-y-6">
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                <div>
+                  <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+                    <Zap className="w-5 h-5 text-violet-400" /> pawaPay Mobile Money Gateway
+                    <span className="text-[9px] font-black uppercase tracking-wider text-violet-300 bg-violet-500/10 border border-violet-500/30 px-2 py-0.5 rounded-full">Default</span>
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Primary gateway for Benix Pay. Collects Rwandan Mobile Money payments directly from MTN and Airtel wallets. Flutterwave remains available as the customer's fallback option.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setPawapay((p) => ({ ...p, testing: true, test_result: '' }));
+                    try {
+                      const token = getAuthToken();
+                      const res = await fetch('/api/admin/settings/pawapay/test', {
+                        method: 'POST',
+                        headers: { Authorization: `Bearer ${token}` }
+                      });
+                      const data = await res.json();
+                      setPawapay((p) => ({
+                        ...p,
+                        testing: false,
+                        test_result: data.message || (data.success ? 'pawaPay connection verified!' : 'Connection test failed.')
+                      }));
+                    } catch {
+                      setPawapay((p) => ({ ...p, testing: false, test_result: 'Connection test failed.' }));
+                    }
+                  }}
+                  disabled={pawapay.testing}
+                  className="px-4 py-2 rounded-2xl bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-500 hover:to-purple-500 text-white font-bold text-xs flex items-center gap-2 shadow-md transition-all disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${pawapay.testing ? 'animate-spin' : ''}`} />
+                  <span>Test Connection</span>
+                </button>
+              </div>
+
+              {pawapay.test_result && (
+                <div className="p-4 rounded-2xl bg-violet-950/60 border border-violet-500/40 text-violet-200 text-xs flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-violet-400" />
+                  <span>{pawapay.test_result}</span>
+                </div>
+              )}
+
+              <div className="p-4 rounded-2xl bg-[#1A2234] border border-slate-800 space-y-1.5">
+                <span className="text-xs font-bold text-white uppercase tracking-wider block">Callback URL (set this in pawaPay Dashboard → Callback URLs)</span>
+                <code className="text-[11px] font-mono text-violet-300 break-all block">
+                  {pawapay.callback_url || `${(typeof window !== 'undefined' ? window.location.origin : 'https://www.benix.space')}/api/webhooks/benixpay/pawapay`}
+                </code>
+                <span className="text-[10px] text-slate-500 block">
+                  Deposit status callbacks are matched by deposit id. A shared secret can be enforced with the <code className="font-mono">PAWAPAY_WEBHOOK_SECRET</code> environment variable.
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs font-semibold">
+                <div>
+                  <label className="text-slate-400 block mb-1">pawaPay API Token *</label>
+                  <input
+                    type="password"
+                    value={pawapay.token}
+                    onChange={(e) => setPawapay({ ...pawapay, token: e.target.value })}
+                    placeholder="Paste your pawaPay API token"
+                    className="w-full px-4 py-2.5 rounded-xl bg-[#1A2234] border border-slate-800 text-white font-mono text-xs focus:outline-none focus:border-violet-500"
+                  />
+                  <span className="text-[10px] text-slate-500 mt-1 block">
+                    Found in the pawaPay Dashboard under API tokens. Stored securely server-side.
+                  </span>
+                </div>
+
+                <div className="flex flex-col justify-center space-y-2 pt-2">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      id="pawapayLiveCheck"
+                      checked={pawapay.is_live}
+                      onChange={(e) => setPawapay({ ...pawapay, is_live: e.target.checked })}
+                      className="w-4 h-4 rounded text-violet-600 focus:ring-violet-500"
+                    />
+                    <label htmlFor="pawapayLiveCheck" className="text-xs text-white font-bold">
+                      Live Production Mode (Uncheck for Sandbox)
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      id="pawapayEnabledCheck"
+                      checked={pawapay.enabled}
+                      onChange={(e) => setPawapay({ ...pawapay, enabled: e.target.checked })}
+                      className="w-4 h-4 rounded text-violet-600 focus:ring-violet-500"
+                    />
+                    <label htmlFor="pawapayEnabledCheck" className="text-xs text-white font-bold">
+                      Enable pawaPay Gateway for Benix Pay Checkout
+                    </label>
+                  </div>
+
+                  <span className={`text-[10px] font-bold ${pawapay.configured ? 'text-emerald-400' : 'text-amber-400'}`}>
+                    {pawapay.configured ? 'Token configured' : 'No token configured yet'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const token = getAuthToken();
+                      const res = await fetch('/api/admin/settings/pawapay', {
+                        method: 'POST',
+                        headers: {
+                          'Content-Type': 'application/json',
+                          Authorization: `Bearer ${token}`
+                        },
+                        body: JSON.stringify({ api_token: pawapay.token, is_live: pawapay.is_live, enabled: pawapay.enabled })
+                      });
+                      if (res.ok) {
+                        setPawapay((p) => ({ ...p, configured: true }));
+                        alert('pawaPay credentials saved successfully!');
+                      }
+                    } catch {
+                      alert('Failed to save pawaPay settings.');
+                    }
+                  }}
+                  className="px-6 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs shadow-lg shadow-violet-600/30 transition-all"
+                >
+                  Save pawaPay Credentials
+                </button>
               </div>
             </div>
           )}
