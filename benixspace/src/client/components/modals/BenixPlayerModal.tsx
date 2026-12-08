@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import type { Station } from '../../services/mediaService';
 import { toPlayableAudioStreamUrl } from '../../utils/streamUrl';
+import { buildHlsConfig, isSlowNetwork } from '../../utils/hlsConfig';
 import { RadioAdModal } from '../ads/RadioAdModal';
 import { TVAdOverlay } from '../ads/TVAdOverlay';
 import { CompanionAdBanner } from '../ads/CompanionAdBanner';
@@ -123,10 +124,7 @@ export const BenixPlayerModal: React.FC<BenixPlayerModalProps> = ({ station, onC
       } else {
         const initHls = () => {
           if ((window as any).Hls && (window as any).Hls.isSupported()) {
-            const hls = new (window as any).Hls({
-              enableWorker: true,
-              lowLatencyMode: true
-            });
+            const hls = new (window as any).Hls(buildHlsConfig(isSlowNetwork()));
             hls.loadSource(streamUrl);
             hls.attachMedia(video);
             hls.on((window as any).Hls.Events.MANIFEST_PARSED, () => {

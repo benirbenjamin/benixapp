@@ -19,6 +19,7 @@ import {
 import type { Station } from '../../services/mediaService';
 import { usePlayer } from '../../context/PlayerContext';
 import { TVAdOverlay } from './TVAdOverlay';
+import { buildHlsConfig, isSlowNetwork } from '../../utils/hlsConfig';
 
 interface LiveTVPlayerProps {
   station: Station;
@@ -45,6 +46,7 @@ export const LiveTVPlayer: React.FC<LiveTVPlayerProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const networkRetriesRef = useRef(0);
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -62,9 +64,7 @@ export const LiveTVPlayer: React.FC<LiveTVPlayerProps> = ({
   const [showQualityMenu, setShowQualityMenu] = useState<boolean>(false);
 
   const checkConnectionSpeed = () => {
-    const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
-    const conn = nav?.connection || nav?.mozConnection || nav?.webkitConnection;
-    const slow = conn?.saveData || conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g' || conn?.effectiveType === '3g' || (conn?.downlink && conn.downlink < 1.8);
+    const slow = isSlowNetwork();
     setIsSlowConnection(Boolean(slow));
     return Boolean(slow);
   };
@@ -138,19 +138,7 @@ export const LiveTVPlayer: React.FC<LiveTVPlayerProps> = ({
 
       const slow = checkConnectionSpeed();
 
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-        backBufferLength: slow ? 0 : 30,
-        maxBufferLength: slow ? 12 : 30, // Low buffer target for fast start on slow networks
-        maxMaxBufferLength: slow ? 25 : 60,
-        maxBufferSize: 25 * 1000 * 1000,
-        fragLoadingMaxRetry: 10,
-        manifestLoadingMaxRetry: 8,
-        levelLoadingMaxRetry: 8,
-        capLevelToPlayerSize: true, // Cap to screen size so slow networks don't download 1080p for small screens
-        startLevel: slow ? 0 : -1, // Start at lowest bitrate on slow connection for instant play
-      });
+      const hls = new Hls(buildHlsConfig(slow) as any);
 
       hlsRef.current = hls;
       hls.loadSource(streamUrl);
@@ -158,6 +146,7 @@ export const LiveTVPlayer: React.FC<LiveTVPlayerProps> = ({
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
         setIsLoading(false);
+        networkRetriesRef.current = 0;
         if (data.levels && data.levels.length > 0) {
           const lvls = data.levels.map((lvl, index) => {
             const h = lvl.height || (lvl.bitrate ? Math.round(lvl.bitrate / 1500) : 360);
@@ -190,20 +179,29 @@ export const LiveTVPlayer: React.FC<LiveTVPlayerProps> = ({
       });
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
-          switch (data.type) {
-            case Hls.ErrorTypes.NETWORK_ERROR:
-              hls.startLoad();
-              break;
-            case Hls.ErrorTypes.MEDIA_ERROR:
-              hls.recoverMediaError();
-              break;
-            default:
-              setIsLoading(false);
-              setError('Live broadcast feed temporarily unavailable. Click retry.');
-              break;
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          networkRetriesRef.current += 1;
+          if (networkRetriesRef.current <= 6) {
+            setTimeout(() => {
+              try {
+                hls.startLoad();
+              } catch {}
+            }, Math.min(1000 * networkRetriesRef.current, 4000));
+          } else {
+            setIsLoading(false);
+            setError('The live stream is too slow or unavailable. Try a lower quality or retry.');
           }
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+        } else {
+          setIsLoading(false);
+          setError('Live broadcast feed temporarily unavailable. Click retry.');
         }
+      });
+
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        networkRetriesRef.current = 0;
       });
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = streamUrl;

@@ -81,6 +81,14 @@ export const CloudDashboardPage: React.FC = () => {
   const [showDomainModal, setShowDomainModal] = useState(false);
   const [showWalletModal, setShowWalletModal] = useState(false);
   const [showLogsModal, setShowLogsModal] = useState<any>(null);
+  const [deploymentLogsState, setDeploymentLogsState] = useState<{
+    loading: boolean;
+    logs: string;
+    liveLogs: string;
+    status: string;
+    fetched: boolean;
+    error: string | null;
+  }>({ loading: false, logs: '', liveLogs: '', status: '', fetched: false, error: null });
   const [copiedText, setCopiedText] = useState<string | null>(null);
 
   // Edit / Settings Modals
@@ -259,6 +267,70 @@ export const CloudDashboardPage: React.FC = () => {
     fetchCloudData();
   }, [token]);
 
+  const fetchDeploymentLogs = async (depId: string) => {
+    setDeploymentLogsState((prev) => ({ ...prev, loading: true, error: null }));
+    try {
+      const res = await fetch(`/api/cloud/deployments/${depId}/logs`, {
+        headers: { Authorization: `Bearer ${getAuthToken()}` }
+      });
+      const json = await res.json();
+      if (json.success) {
+        setDeploymentLogsState({
+          loading: false,
+          logs: json.logs || '',
+          liveLogs: json.live_logs || '',
+          status: json.status || '',
+          fetched: Boolean(json.fetched),
+          error: null
+        });
+        setShowLogsModal((prev: any) =>
+          prev && prev.id === depId
+            ? {
+                ...prev,
+                status: json.status || prev.status,
+                last_logs: json.last_logs || prev.last_logs,
+                live_logs: json.live_logs || prev.live_logs
+              }
+            : prev
+        );
+        if (json.status) {
+          setDeployments((prev) => prev.map((d: any) => (d.id === depId ? { ...d, status: json.status } : d)));
+        }
+      } else {
+        setDeploymentLogsState((prev) => ({
+          ...prev,
+          loading: false,
+          error: json.error || 'Failed to load deployment logs.'
+        }));
+      }
+    } catch (err: any) {
+      setDeploymentLogsState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err.message || 'Failed to load deployment logs.'
+      }));
+    }
+  };
+
+  const openLogsModal = (dep: any) => {
+    setShowLogsModal(dep);
+    setDeploymentLogsState({
+      loading: true,
+      logs: dep.last_logs || '',
+      liveLogs: dep.live_logs || '',
+      status: dep.status || '',
+      fetched: false,
+      error: null
+    });
+  };
+
+  useEffect(() => {
+    if (!showLogsModal?.id) return;
+    fetchDeploymentLogs(showLogsModal.id);
+    const interval = setInterval(() => fetchDeploymentLogs(showLogsModal.id), 5000);
+    return () => clearInterval(interval);
+  }, [showLogsModal?.id]);
+
   const DURATION_PRESETS = [
     { months: 1, label: '1 Month' },
     { months: 2, label: '2 Months' },
@@ -420,6 +492,13 @@ export const CloudDashboardPage: React.FC = () => {
         alert(json.message || `Successfully synchronized ${depName} with latest GitHub commit!`);
         await fetchCloudData();
       } else {
+        await fetchCloudData();
+        if (json.deployment) {
+          openLogsModal({
+            ...json.deployment,
+            last_logs: json.logs || json.deployment.last_logs
+          });
+        }
         alert(json.error || `Failed to synchronize ${depName}.`);
       }
     } catch (e: any) {
@@ -685,6 +764,15 @@ export const CloudDashboardPage: React.FC = () => {
         setActiveTab('deployments');
       } else {
         setDeployError(json.error || 'Deployment failed.');
+        if (json.deployment) {
+          setShowDeployModal(false);
+          await fetchCloudData();
+          setActiveTab('deployments');
+          openLogsModal({
+            ...json.deployment,
+            last_logs: json.logs || json.deployment.last_logs
+          });
+        }
       }
     } catch (err: any) {
       setDeployError(err.message);
@@ -795,6 +883,14 @@ export const CloudDashboardPage: React.FC = () => {
         setShowAppSettingsModal(null);
         await fetchCloudData();
       } else {
+        setShowAppSettingsModal(null);
+        await fetchCloudData();
+        if (json.deployment) {
+          openLogsModal({
+            ...json.deployment,
+            last_logs: json.logs || json.deployment.last_logs
+          });
+        }
         alert(json.error || 'Failed to save settings.');
       }
     } catch (err: any) {
@@ -822,6 +918,13 @@ export const CloudDashboardPage: React.FC = () => {
         alert(json.message);
         await fetchCloudData();
       } else {
+        await fetchCloudData();
+        if (json.deployment) {
+          openLogsModal({
+            ...json.deployment,
+            last_logs: json.logs || json.deployment.last_logs
+          });
+        }
         alert(json.error || 'Redeploy failed.');
       }
     } catch (err: any) {
@@ -875,6 +978,15 @@ export const CloudDashboardPage: React.FC = () => {
       if (json.success) {
         await fetchCloudData();
       } else {
+        await fetchCloudData();
+        const dep = deployments.find((d: any) => d.id === id);
+        if (dep) {
+          openLogsModal({
+            ...dep,
+            status: json.status || dep.status,
+            last_logs: json.logs || dep.last_logs
+          });
+        }
         alert(json.error);
       }
     } catch (err: any) {
@@ -1367,6 +1479,16 @@ export const CloudDashboardPage: React.FC = () => {
     );
   }
 
+  const logsModalStatus = (deploymentLogsState.status || showLogsModal?.status || '').toString();
+  const logsModalStatusClass =
+    logsModalStatus === 'running'
+      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+      : logsModalStatus === 'building' || logsModalStatus === 'queued'
+        ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+        : logsModalStatus === 'failed'
+          ? 'bg-rose-500/10 border-rose-500/30 text-rose-400'
+          : 'bg-slate-500/10 border-slate-500/30 text-slate-400';
+
   return (
     <div className="min-h-screen bg-[#0B0E14] text-white flex flex-col">
       {/* IN-PAGE CONSOLE BREADCRUMBS & WALLET SUB-HEADER (Uses Universal App Navbar) */}
@@ -1656,7 +1778,17 @@ export const CloudDashboardPage: React.FC = () => {
                         <div>
                           <div className="font-bold text-sm text-white flex items-center gap-2">
                             <span>{dep.name}</span>
-                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-semibold capitalize">
+                            <span
+                              className={`text-[10px] px-2 py-0.5 rounded-full border font-semibold capitalize ${
+                                dep.status === 'running'
+                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                                  : dep.status === 'failed'
+                                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-400'
+                                    : dep.status === 'building' || dep.status === 'queued'
+                                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                                      : 'bg-slate-500/10 border-slate-500/30 text-slate-400'
+                              }`}
+                            >
                               {dep.status}
                             </span>
                           </div>
@@ -1674,7 +1806,7 @@ export const CloudDashboardPage: React.FC = () => {
 
                       <div className="flex items-center gap-2">
                         <button
-                          onClick={() => setShowLogsModal(dep)}
+                          onClick={() => openLogsModal(dep)}
                           className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-slate-300 font-medium"
                         >
                           Logs
@@ -1762,9 +1894,11 @@ export const CloudDashboardPage: React.FC = () => {
                           className={`text-xs px-2.5 py-0.5 rounded-full font-semibold capitalize ${
                             dep.status === 'running'
                               ? 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-400'
-                              : dep.status === 'building'
-                              ? 'bg-amber-500/10 border border-amber-500/30 text-amber-400 animate-pulse'
-                              : 'bg-slate-500/10 border border-slate-500/30 text-slate-400'
+                              : dep.status === 'failed'
+                                ? 'bg-rose-500/10 border border-rose-500/30 text-rose-400'
+                                : dep.status === 'building' || dep.status === 'queued'
+                                  ? 'bg-amber-500/10 border border-amber-500/30 text-amber-400 animate-pulse'
+                                  : 'bg-slate-500/10 border border-slate-500/30 text-slate-400'
                           }`}
                         >
                           ● {dep.status}
@@ -1843,7 +1977,7 @@ export const CloudDashboardPage: React.FC = () => {
                             <span>{manualSyncingId === dep.id ? 'Syncing...' : 'Sync Repo'}</span>
                           </button>
                           <button
-                            onClick={() => setShowLogsModal(dep)}
+                            onClick={() => openLogsModal(dep)}
                             className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-slate-300 font-medium flex items-center gap-1"
                           >
                             <Terminal className="w-3.5 h-3.5 text-sky-400" />
@@ -3923,25 +4057,47 @@ export const CloudDashboardPage: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-[#121620] border border-white/10 rounded-2xl p-6 max-w-3xl w-full max-h-[85vh] flex flex-col shadow-2xl">
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
-              <div className="flex items-center gap-2">
-                <Terminal className="w-5 h-5 text-sky-400" />
-                <h3 className="font-bold text-base text-white">Build & Runtime Logs: {showLogsModal.name}</h3>
+              <div className="flex items-center gap-2 min-w-0">
+                <Terminal className="w-5 h-5 text-sky-400 shrink-0" />
+                <h3 className="font-bold text-base text-white truncate">Build & Runtime Logs: {showLogsModal.name}</h3>
+                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase border ${logsModalStatusClass}`}>
+                  {logsModalStatus || 'unknown'}
+                </span>
               </div>
               <button onClick={() => setShowLogsModal(null)} className="text-slate-400 hover:text-white">✕</button>
             </div>
 
+            {deploymentLogsState.error && (
+              <div className="mt-3 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+                {deploymentLogsState.error}
+              </div>
+            )}
+
             <div className="flex-1 my-4 bg-black/80 border border-white/10 rounded-xl p-4 font-mono text-xs text-slate-300 overflow-y-auto whitespace-pre-wrap leading-relaxed">
-              {showLogsModal.last_logs || '[Benix Cloud Pipeline] Service initialized. Waiting for build stream...'}
+              {deploymentLogsState.logs || showLogsModal.last_logs || '[Benix Cloud Pipeline] Service initialized. Waiting for build stream...'}
+              {deploymentLogsState.loading && (
+                <span className="block mt-2 text-sky-400 animate-pulse">Fetching live logs...</span>
+              )}
             </div>
 
             <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
-              <button
-                onClick={() => copyToClipboard(showLogsModal.last_logs || '')}
-                className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 flex items-center gap-1.5"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                <span>Copy Logs</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => copyToClipboard(deploymentLogsState.logs || showLogsModal.last_logs || '')}
+                  className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 flex items-center gap-1.5"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy Logs</span>
+                </button>
+                <button
+                  onClick={() => fetchDeploymentLogs(showLogsModal.id)}
+                  disabled={deploymentLogsState.loading}
+                  className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <RotateCw className={`w-3.5 h-3.5 ${deploymentLogsState.loading ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
+                </button>
+              </div>
               <button
                 onClick={() => setShowLogsModal(null)}
                 className="px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold"

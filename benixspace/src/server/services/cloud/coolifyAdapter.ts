@@ -47,6 +47,16 @@ export class CoolifyAdapter {
     };
   }
 
+  private describeApiError(error: any): string {
+    const status = error?.response?.status;
+    const body = error?.response?.data;
+    const message =
+      (body && typeof body === 'object' ? body.message || body.error || JSON.stringify(body) : body) ||
+      error?.message ||
+      'Unknown Coolify API error';
+    return status ? `Coolify API ${status}: ${message}` : String(message);
+  }
+
   /**
    * Test connection to the Coolify API endpoint
    */
@@ -159,20 +169,19 @@ export class CoolifyAdapter {
       );
 
       const appData = response.data;
+      const appUuid = appData?.uuid || appData?.id;
+      if (!appUuid) {
+        throw new Error('Coolify did not return an application UUID.');
+      }
       return {
-        appUuid: appData?.uuid || `cool-app-${Date.now()}`,
+        appUuid,
         containerId: appData?.container_id,
         liveUrl: appData?.fqdn ? `https://${appData.fqdn}` : defaultLiveUrl,
         message: 'Application created successfully in Coolify'
       };
     } catch (error: any) {
-      console.warn('Coolify createApplication API call fallback:', error?.message);
-      return {
-        appUuid: `cool-app-${Date.now()}`,
-        containerId: `cnt-${Math.random().toString(36).substring(2, 10)}`,
-        liveUrl: defaultLiveUrl,
-        message: 'Application queued and registered in Benix Cloud'
-      };
+      // Never pretend a real deployment succeeded when Coolify rejected it.
+      throw new Error(this.describeApiError(error));
     }
   }
 
@@ -263,15 +272,78 @@ export class CoolifyAdapter {
       const response = await axios.post(
         `${this.apiUrl}/api/v1/applications/${appUuid}/deploy`,
         {},
-        { headers: this.getHeaders(), timeout: 10000 }
+        { headers: this.getHeaders(), timeout: 15000 }
       );
+      const deploymentId =
+        response.data?.deployment_uuid ||
+        response.data?.deployment_id ||
+        response.data?.uuid ||
+        `dep-${Date.now()}`;
       return {
-        deploymentId: response.data?.deployment_uuid || `dep-${Date.now()}`,
-        status: 'building'
+        deploymentId,
+        status: String(response.data?.status || 'queued')
       };
-    } catch {
-      return { deploymentId: `dep-${Date.now()}`, status: 'running' };
+    } catch (error: any) {
+      // Surface build/queue failures instead of reporting a fake success.
+      throw new Error(this.describeApiError(error));
     }
+  }
+
+  /**
+   * Fetch live deployment status and build/runtime logs from Coolify.
+   * Different Coolify versions expose these on slightly different endpoints, so
+   * this tries the deployment, logs, and application endpoints in order.
+   */
+  async getDeploymentInfo(
+    deploymentUuid: string,
+    appUuid?: string
+  ): Promise<{ status: string; logs: string; raw?: any }> {
+    if (!this.isConfigured()) {
+      return { status: '', logs: '' };
+    }
+
+    let status = '';
+    let logs = '';
+    let raw: any = null;
+
+    if (deploymentUuid) {
+      try {
+        const res = await axios.get(`${this.apiUrl}/api/v1/deployments/${deploymentUuid}`, {
+          headers: this.getHeaders(),
+          timeout: 10000
+        });
+        raw = res.data;
+        const payload = res.data?.deployment || res.data || {};
+        status = String(payload.status || '').toLowerCase();
+        logs = String(payload.logs || payload.output || '');
+      } catch {}
+
+      try {
+        const res = await axios.get(`${this.apiUrl}/api/v1/deployments/${deploymentUuid}/logs`, {
+          headers: this.getHeaders(),
+          timeout: 10000
+        });
+        const data = res.data;
+        const text =
+          typeof data === 'string' ? data : String(data?.logs || data?.output || data?.data || '');
+        if (text) logs = logs ? `${logs}\n${text}` : text;
+      } catch {}
+    }
+
+    if (appUuid) {
+      try {
+        const res = await axios.get(`${this.apiUrl}/api/v1/applications/${appUuid}`, {
+          headers: this.getHeaders(),
+          timeout: 10000
+        });
+        if (!raw) raw = res.data;
+        const appStatus = String(res.data?.status || '').toLowerCase();
+        if (!status && appStatus) status = appStatus;
+        if (!logs && res.data?.logs) logs = String(res.data.logs);
+      } catch {}
+    }
+
+    return { status, logs, raw };
   }
 
   /**
@@ -280,10 +352,10 @@ export class CoolifyAdapter {
   async stopApplication(appUuid: string): Promise<boolean> {
     if (!this.isConfigured()) return true;
     try {
-      await axios.post(`${this.apiUrl}/api/v1/applications/${appUuid}/stop`, {}, { headers: this.getHeaders() });
+      await axios.post(`${this.apiUrl}/api/v1/applications/${appUuid}/stop`, {}, { headers: this.getHeaders(), timeout: 15000 });
       return true;
-    } catch {
-      return true;
+    } catch (error: any) {
+      throw new Error(this.describeApiError(error));
     }
   }
 
@@ -293,10 +365,10 @@ export class CoolifyAdapter {
   async restartApplication(appUuid: string): Promise<boolean> {
     if (!this.isConfigured()) return true;
     try {
-      await axios.post(`${this.apiUrl}/api/v1/applications/${appUuid}/restart`, {}, { headers: this.getHeaders() });
+      await axios.post(`${this.apiUrl}/api/v1/applications/${appUuid}/restart`, {}, { headers: this.getHeaders(), timeout: 15000 });
       return true;
-    } catch {
-      return true;
+    } catch (error: any) {
+      throw new Error(this.describeApiError(error));
     }
   }
 
@@ -339,19 +411,18 @@ export class CoolifyAdapter {
         },
         { headers: this.getHeaders(), timeout: 15000 }
       );
+      const dbUuid = response.data?.uuid || response.data?.id;
+      if (!dbUuid) {
+        throw new Error('Coolify did not return a database UUID.');
+      }
       return {
-        dbUuid: response.data?.uuid || `cool-db-${Date.now()}`,
+        dbUuid,
         connectionUri: connUri,
         hostPort: generatedPort,
         message: 'Database provisioned in Coolify engine'
       };
-    } catch {
-      return {
-        dbUuid: `cool-db-${Date.now()}`,
-        connectionUri: connUri,
-        hostPort: generatedPort,
-        message: 'Database registered and ready'
-      };
+    } catch (error: any) {
+      throw new Error(this.describeApiError(error));
     }
   }
 }

@@ -250,12 +250,14 @@ const DDL_STATEMENTS = [
     status VARCHAR(50) DEFAULT 'running',
     coolify_app_uuid VARCHAR(255),
     container_id VARCHAR(255),
+    coolify_deployment_uuid VARCHAR(255),
     live_url VARCHAR(500),
     assigned_subdomain VARCHAR(255),
     cpu_limit NUMERIC(5,2),
     ram_limit_mb INT,
     last_deployed_at TIMESTAMP WITH TIME ZONE,
     last_logs TEXT,
+    live_logs TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
   )`,
@@ -388,6 +390,8 @@ export async function initCloudDb(): Promise<void> {
       `ALTER TABLE cloud_deployments ADD COLUMN IF NOT EXISTS env_variables TEXT`,
       `ALTER TABLE cloud_deployments ADD COLUMN IF NOT EXISTS github_webhook_id VARCHAR(100)`,
       `ALTER TABLE cloud_deployments ADD COLUMN IF NOT EXISTS auto_sync_enabled BOOLEAN DEFAULT true`,
+      `ALTER TABLE cloud_deployments ADD COLUMN IF NOT EXISTS coolify_deployment_uuid VARCHAR(255)`,
+      `ALTER TABLE cloud_deployments ADD COLUMN IF NOT EXISTS live_logs TEXT`,
       `ALTER TABLE cloud_databases ADD COLUMN IF NOT EXISTS schema_name VARCHAR(255)`
     ];
 

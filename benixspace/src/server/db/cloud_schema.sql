@@ -141,12 +141,14 @@ CREATE TABLE IF NOT EXISTS cloud_deployments (
   status VARCHAR(50) DEFAULT 'queued', -- 'queued', 'building', 'running', 'stopped', 'failed'
   coolify_app_uuid VARCHAR(255),
   container_id VARCHAR(255),
+  coolify_deployment_uuid VARCHAR(255),
   live_url VARCHAR(500),
   assigned_subdomain VARCHAR(255), -- e.g. myapp.apps.benix.space
   cpu_limit NUMERIC(5,2),
   ram_limit_mb INT,
   last_deployed_at TIMESTAMP WITH TIME ZONE,
   last_logs TEXT,
+  live_logs TEXT,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );

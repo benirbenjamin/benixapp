@@ -724,37 +724,108 @@ cloudRouter.post('/deployments/:id/manual-sync', authenticateToken, async (req: 
     };
     if (token) headers.Authorization = `Bearer ${token}`;
 
-    let commitHash = dep.git_commit_hash || 'latest';
-    let commitMessage = 'Manual synchronization';
-    let commitAuthor = 'GitHub';
+    let commitHash = '';
+    let commitMessage = '';
+    let commitAuthor = '';
+    let commitError = '';
 
     try {
       const commitRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/commits/${branch}`, { headers });
       if (commitRes.ok) {
         const commitData = await commitRes.json();
-        commitHash = (commitData.sha || '').substring(0, 7) || commitHash;
-        commitMessage = (commitData.commit?.message || '').split('\n')[0] || commitMessage;
+        commitHash = (commitData.sha || '').substring(0, 7);
+        commitMessage = (commitData.commit?.message || '').split('\n')[0] || 'Manual synchronization';
         commitAuthor = commitData.commit?.author?.name || commitData.author?.login || 'GitHub';
+      } else {
+        commitError = `GitHub API returned ${commitRes.status}. Check that the repository and branch exist and that GitHub is connected.`;
       }
-    } catch {}
+    } catch (e: any) {
+      commitError = e?.message || 'Could not reach the GitHub API.';
+    }
 
     const now = new Date().toISOString();
-    const newLogs = `${dep.last_logs || ''}\n[${now}] 🔄 [Manual Sync] Pulled latest commit #${commitHash} ("${commitMessage}") from ${owner}/${repo} (${branch}) by ${commitAuthor}. Application updated and live!`;
+
+    if (commitError) {
+      const failedLogs = `${dep.last_logs || ''}\n${deploymentLogLine('❌', 'GitHub sync failed', commitError)}`;
+      const failed = await query(
+        `UPDATE cloud_deployments
+         SET status = 'failed', last_logs = $1, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2 RETURNING *`,
+        [failedLogs, depId]
+      );
+      return res.status(502).json({
+        success: false,
+        error: `Failed to read repository: ${commitError}`,
+        logs: failedLogs,
+        deployment: failed.rows[0]
+      });
+    }
+
+    let nextStatus = 'running';
+    let syncError = '';
+    let newLogs = `${dep.last_logs || ''}\n${deploymentLogLine(
+      '🔄',
+      'Manual Sync',
+      `Pulled latest commit #${commitHash} ("${commitMessage}") from ${owner}/${repo} (${branch}) by ${commitAuthor}.`
+    )}`;
+
+    if (dep.coolify_app_uuid) {
+      const adapter = await getDeploymentAdapter(dep.server_id);
+      if (adapter.isConfigured()) {
+        try {
+          newLogs += `\n${deploymentLogLine('⚙️', 'Build', `Triggering build: ${dep.build_command || 'auto'}...`)}`;
+          const deployResult = await adapter.deployApplication(dep.coolify_app_uuid);
+          nextStatus = 'building';
+          newLogs += `\n${deploymentLogLine('⏳', 'Build queued', `Coolify deployment ${deployResult.deploymentId} (${deployResult.status}).`)}`;
+          await query('UPDATE cloud_deployments SET coolify_deployment_uuid = $1 WHERE id = $2', [
+            deployResult.deploymentId,
+            depId
+          ]);
+        } catch (coolifyErr: any) {
+          syncError = coolifyErr?.message || String(coolifyErr);
+          nextStatus = 'failed';
+          newLogs += `\n${deploymentLogLine('❌', 'Build failed', syncError)}`;
+        }
+      } else if (isStaticFramework(dep.framework)) {
+        newLogs += `\n${deploymentLogLine('🌐', 'Edge', `Edge proxy will serve commit ${commitHash} from ${branch}.`)}`;
+      } else {
+        syncError = 'No connected VPS/Coolify node is configured for this deployment.';
+        nextStatus = 'failed';
+        newLogs += `\n${deploymentLogLine('❌', 'Sync failed', syncError)}`;
+      }
+    } else if (!isStaticFramework(dep.framework)) {
+      syncError = 'No Coolify application is linked to this deployment.';
+      nextStatus = 'failed';
+      newLogs += `\n${deploymentLogLine('❌', 'Sync failed', syncError)}`;
+    } else {
+      newLogs += `\n${deploymentLogLine('🌐', 'Edge', `Static app: edge proxy serves commit ${commitHash}.`)}`;
+    }
 
     const safeName = (dep.name || '').toLowerCase().replace(/[^a-z0-9]/g, '-');
     const liveUrl = `https://benix.space/l/${safeName}`;
-    await query(
+    const updated = await query(
       `UPDATE cloud_deployments
-       SET git_commit_hash = $1, last_logs = $2, last_deployed_at = CURRENT_TIMESTAMP, status = 'running', live_url = $3, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $4`,
-      [commitHash, newLogs, liveUrl, depId]
+       SET git_commit_hash = $1, last_logs = $2, last_deployed_at = CURRENT_TIMESTAMP, status = $3, live_url = $4, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $5 RETURNING *`,
+      [commitHash, newLogs, nextStatus, liveUrl, depId]
     );
+
+    if (syncError) {
+      return res.status(502).json({
+        success: false,
+        error: `Sync failed: ${syncError}`,
+        logs: newLogs,
+        deployment: updated.rows[0]
+      });
+    }
 
     return res.json({
       success: true,
       message: `🎉 Successfully synchronized "${dep.name}" with commit #${commitHash}: "${commitMessage}"!`,
       commitHash,
-      commitMessage
+      commitMessage,
+      deployment: updated.rows[0],
+      logs: newLogs
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -1813,32 +1884,69 @@ cloudRouter.post('/webhooks/github', async (req, res) => {
       const envCount = Object.keys(envMap).length;
 
       const now = new Date().toISOString();
-      const updatedLogs = `[${now}] 🚀 [GitHub Webhook Trigger] Push detected on ${payload.ref || 'refs/heads/main'}\n` +
+      let updatedLogs =
+        `[${now}] 🚀 [GitHub Webhook Trigger] Push detected on ${payload.ref || 'refs/heads/main'}\n` +
         `[${now}] 📌 Commit: ${shortSha} - "${commitMsg}" by @${author}\n` +
         `[${now}] 🔄 Pulling repository changes from ${dep.git_repo_url}...\n` +
-        `[${now}] 🔐 Loading ${envCount} active environment variable(s)...\n` +
-        `[${now}] ⚙️ Executing build command: ${dep.build_command || 'npm run build'}...\n` +
-        `[${now}] 🐳 Container rebuilt successfully for ${dep.name}.\n` +
-        `[${now}] 🌐 Edge proxy routing reloaded. Application live at ${dep.live_url}.\n` +
-        `[${now}] ✅ Auto-deploy completed successfully. Status: RUNNING.`;
+        `[${now}] 🔐 Loading ${envCount} active environment variable(s)...`;
+
+      let nextStatus = 'running';
+      let deployError = '';
+
+      if (dep.coolify_app_uuid) {
+        const adapter = await getDeploymentAdapter(dep.server_id);
+        if (adapter.isConfigured()) {
+          try {
+            updatedLogs += `\n[${now}] ⚙️ Triggering build: ${dep.build_command || 'auto'}...`;
+            const deployResult = await adapter.deployApplication(dep.coolify_app_uuid);
+            nextStatus = 'building';
+            updatedLogs += `\n[${now}] ⏳ Coolify deployment ${deployResult.deploymentId} queued (${deployResult.status}).`;
+            await query('UPDATE cloud_deployments SET coolify_deployment_uuid = $1 WHERE id = $2', [
+              deployResult.deploymentId,
+              deploymentId
+            ]);
+          } catch (coolifyErr: any) {
+            deployError = coolifyErr?.message || String(coolifyErr);
+            nextStatus = 'failed';
+            updatedLogs += `\n[${now}] ❌ [Auto-deploy failed] ${deployError}`;
+          }
+        } else if (isStaticFramework(dep.framework)) {
+          nextStatus = 'running';
+          updatedLogs += `\n[${now}] 🌐 Edge proxy will serve commit ${shortSha} from ${dep.git_branch || 'main'}.`;
+        } else {
+          deployError = 'No connected VPS/Coolify node is configured for this deployment.';
+          nextStatus = 'failed';
+          updatedLogs += `\n[${now}] ❌ [Auto-deploy failed] ${deployError}`;
+        }
+      } else if (!isStaticFramework(dep.framework)) {
+        deployError = 'No Coolify application is linked to this deployment.';
+        nextStatus = 'failed';
+        updatedLogs += `\n[${now}] ❌ [Auto-deploy failed] ${deployError}`;
+      } else {
+        updatedLogs += `\n[${now}] 🌐 Static app: edge proxy serves commit ${shortSha}.`;
+      }
 
       const safeName = (dep.name || '').toLowerCase().replace(/[^a-z0-9]/g, '-');
       const liveUrl = `https://benix.space/l/${safeName}`;
       await query(
         `UPDATE cloud_deployments
-         SET status = 'running',
-             git_commit_hash = $1,
+         SET status = $1,
+             git_commit_hash = $2,
              last_deployed_at = CURRENT_TIMESTAMP,
-             last_logs = $2,
-             live_url = $3,
+             last_logs = $3,
+             live_url = $4,
              updated_at = CURRENT_TIMESTAMP
-         WHERE id = $4`,
-        [shortSha, updatedLogs, liveUrl, deploymentId]
+         WHERE id = $5`,
+        [nextStatus, shortSha, updatedLogs, liveUrl, deploymentId]
       );
 
       return res.json({
-        success: true,
-        message: `Auto-deploy triggered for commit ${shortSha}`,
+        success: !deployError,
+        message: deployError
+          ? `Auto-deploy failed for commit ${shortSha}: ${deployError}`
+          : `Auto-deploy triggered for commit ${shortSha}`,
+        error: deployError || undefined,
+        logs: updatedLogs,
         commit: { sha: shortSha, message: commitMsg, author }
       });
     }
@@ -1848,6 +1956,93 @@ cloudRouter.post('/webhooks/github', async (req, res) => {
     return res.status(500).json({ success: false, error: err.message });
   }
 });
+
+/**
+ * Helpers for surfacing real deployment failures instead of faking success.
+ */
+async function getDeploymentAdapter(serverId: string | null | undefined): Promise<CoolifyAdapter> {
+  if (!serverId) return new CoolifyAdapter();
+  try {
+    const srvRes = await query('SELECT * FROM cloud_servers WHERE id = $1', [serverId]);
+    if (srvRes.rowCount > 0) {
+      const srv = srvRes.rows[0];
+      return new CoolifyAdapter({
+        apiUrl: srv.coolify_api_url,
+        apiToken: srv.coolify_api_token_encrypted
+      });
+    }
+  } catch {}
+  return new CoolifyAdapter();
+}
+
+function mapCoolifyStatus(status: string): 'queued' | 'building' | 'running' | 'failed' | '' {
+  const s = String(status || '').toLowerCase().trim();
+  if (!s) return '';
+  if (['failed', 'failure', 'error', 'cancelled', 'canceled', 'exited', 'unhealthy'].some((v) => s.includes(v))) {
+    return 'failed';
+  }
+  if (['running', 'success', 'succeeded', 'finished', 'deployed', 'healthy', 'online'].some((v) => s.includes(v))) {
+    return 'running';
+  }
+  if (['queued', 'queue', 'scheduled', 'pending', 'created'].some((v) => s.includes(v))) {
+    return 'queued';
+  }
+  if (['building', 'deploying', 'in_progress', 'in progress', 'starting', 'restarting'].some((v) => s.includes(v))) {
+    return 'building';
+  }
+  return '';
+}
+
+function deploymentLogLine(icon: string, step: string, message: string): string {
+  const now = new Date().toISOString();
+  return `[${now}] ${icon} [${step}] ${message}`;
+}
+
+function isStaticFramework(framework: string): boolean {
+  return ['static', 'react'].includes(String(framework || '').toLowerCase());
+}
+
+async function verifyGithubStaticApp(
+  gitRepoUrl: string,
+  branch: string,
+  token?: string,
+  framework?: string
+): Promise<{ ok: boolean; message: string }> {
+  const match =
+    String(gitRepoUrl || '').match(/github\.com[/:]([^/]+)\/([^/.]+)(?:\.git)?/i) ||
+    String(gitRepoUrl || '').match(/^([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_.-]+)$/);
+  if (!match) return { ok: false, message: 'Invalid GitHub repository URL.' };
+
+  const owner = match[1];
+  const repo = match[2].replace(/\.git$/, '');
+  const ref = encodeURIComponent(branch || 'main');
+  const candidates =
+    String(framework || '').toLowerCase() === 'react'
+      ? ['dist/index.html', 'build/index.html']
+      : ['index.html', 'public/index.html', 'dist/index.html', 'build/index.html'];
+  const headers: Record<string, string> = {
+    'User-Agent': 'BenixSpace-Cloud-Validator',
+    Accept: 'application/vnd.github.raw'
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  for (const candidate of candidates) {
+    try {
+      const res = await fetch(
+        `https://api.github.com/repos/${owner}/${repo}/contents/${candidate}?ref=${ref}`,
+        { headers }
+      );
+      if (res.ok) {
+        return { ok: true, message: `Found ${candidate} on branch ${branch || 'main'}.` };
+      }
+    } catch {}
+  }
+
+  return {
+    ok: false,
+    message: `No built entry file (${candidates.join(', ')}) was found on branch ${branch || 'main'}.`
+  };
+}
 
 /**
  * Deploy a new application (GitHub or ZIP archive)
@@ -1889,31 +2084,20 @@ cloudRouter.post('/deployments', authenticateToken, async (req: AuthenticatedReq
     );
     const server = serverRes.rowCount > 0 ? serverRes.rows[0] : null;
 
-    // 3. Communicate with Coolify API adapter
-    const adapter = new CoolifyAdapter({
-      apiUrl: server?.coolify_api_url,
-      apiToken: server?.coolify_api_token_encrypted
-    });
-
-    const coolifyApp = await adapter.createApplication({
-      name,
-      sourceType,
-      gitRepoUrl,
-      gitBranch,
-      framework,
-      buildCommand,
-      startCommand,
-      internalPort: Number(internalPort),
-      envVariables
-    });
-
+    // 3. Prepare deployment identity, logs and hosting engine.
     const deploymentId = 'cdep-' + crypto.randomUUID();
     const webhookSecret = crypto.randomBytes(16).toString('hex');
     const safeName = name.toLowerCase().replace(/[^a-z0-9]/g, '-');
     const subdomain = `${safeName}.apps.benix.space`;
     const directLiveUrl = `https://benix.space/l/${safeName}`;
     const envCount = Object.keys(envVariables || {}).length;
-    const now = new Date().toISOString();
+
+    // Read the user's GitHub token once (used for webhooks and private static checks).
+    let githubToken = '';
+    try {
+      const ghAccountRes = await query('SELECT access_token FROM cloud_github_accounts WHERE user_id = $1', [userId]);
+      if (ghAccountRes.rowCount > 0) githubToken = ghAccountRes.rows[0].access_token;
+    } catch {}
 
     let githubWebhookId: string | null = null;
     let autoSyncEnabled = true;
@@ -1921,18 +2105,14 @@ cloudRouter.post('/deployments', authenticateToken, async (req: AuthenticatedReq
     // Automatic zero-config webhook installation if GitHub account is connected!
     if (sourceType === 'github' && gitRepoUrl) {
       const match = gitRepoUrl.match(/github\.com[/:]([^/]+)\/([^/.]+)(?:\.git)?/i) || gitRepoUrl.match(/^([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_.-]+)$/);
-      if (match) {
+      if (match && githubToken) {
         const owner = match[1];
         const repo = match[2].replace(/\.git$/, '');
         try {
-          const ghAccountRes = await query('SELECT access_token FROM cloud_github_accounts WHERE user_id = $1', [userId]);
-          if (ghAccountRes.rowCount > 0) {
-            const token = ghAccountRes.rows[0].access_token;
-            const hookRes = await installGithubWebhookOnRepo(token, owner, repo, deploymentId, webhookSecret);
-            if (hookRes.success && hookRes.hookId) {
-              githubWebhookId = hookRes.hookId;
-              autoSyncEnabled = true;
-            }
+          const hookRes = await installGithubWebhookOnRepo(githubToken, owner, repo, deploymentId, webhookSecret);
+          if (hookRes.success && hookRes.hookId) {
+            githubWebhookId = hookRes.hookId;
+            autoSyncEnabled = true;
           }
         } catch (e: any) {
           console.warn('Auto webhook install warning:', e.message);
@@ -1940,16 +2120,55 @@ cloudRouter.post('/deployments', authenticateToken, async (req: AuthenticatedReq
       }
     }
 
-    const initialLogs = `[${now}] 🚀 [Benix Cloud Pipeline] Initializing build container for ${name}...\n` +
-      `[${now}] 📂 Source: ${sourceType === 'github' ? gitRepoUrl + ' (' + gitBranch + ')' : 'ZIP Archive'}\n` +
-      `[${now}] 🛠️ Detected Framework: ${framework.toUpperCase()} (Internal Port: ${internalPort})\n` +
-      `[${now}] 🔐 Injected ${envCount} active environment variable(s) into container runtime.\n` +
-      `[${now}] ⚙️ Executing build command: "${buildCommand}"...\n` +
-      `[${now}] 📦 Build finished successfully.\n` +
-      `[${now}] 🚀 Starting service with command: "${startCommand}"...\n` +
-      `[${now}] 🌐 Traefik Edge Router created: routing https://${subdomain} -> container:${internalPort}\n` +
-      `[${now}] 🩺 Health check passed: HTTP 200 OK received.\n` +
-      `[${now}] ✅ Application is LIVE and RUNNING.`;
+    const adapter = new CoolifyAdapter({
+      apiUrl: server?.coolify_api_url,
+      apiToken: server?.coolify_api_token_encrypted
+    });
+    const coolifyConfigured = adapter.isConfigured();
+
+    let initialStatus = 'building';
+    let initialError = '';
+    const logs: string[] = [
+      deploymentLogLine('🚀', 'Benix Cloud Pipeline', `Preparing deployment for ${name}...`),
+      deploymentLogLine('📂', 'Source', sourceType === 'github' ? `${gitRepoUrl} (${gitBranch})` : `ZIP archive${zipOriginalName ? ` ${zipOriginalName}` : ''}`),
+      deploymentLogLine('🛠️', 'Framework', `${String(framework).toUpperCase()} (internal port ${internalPort})`),
+      deploymentLogLine('🔐', 'Environment', `${envCount} environment variable(s) will be injected.`)
+    ];
+
+    if (coolifyConfigured) {
+      initialStatus = 'building';
+      logs.push(
+        deploymentLogLine(
+          '☁️',
+          'VPS',
+          `Using hosting node "${server?.name || 'Coolify environment'}" (${server?.public_ip || 'COOLIFY_API_URL'}).`
+        )
+      );
+    } else if (isStaticFramework(framework) && sourceType === 'github' && gitRepoUrl) {
+      const check = await verifyGithubStaticApp(gitRepoUrl, gitBranch, githubToken, framework);
+      if (check.ok) {
+        initialStatus = 'running';
+        logs.push(deploymentLogLine('✅', 'Static validation', check.message));
+        logs.push(deploymentLogLine('🌐', 'Edge', `Serving the repository through the edge proxy at ${directLiveUrl}.`));
+      } else {
+        initialStatus = 'failed';
+        initialError = `Static deployment failed: ${check.message}`;
+        logs.push(deploymentLogLine('❌', 'Static validation failed', check.message));
+        logs.push(deploymentLogLine('💡', 'Fix', 'Commit a built index.html with its assets, or connect a VPS/Coolify node to run a build.'));
+      }
+    } else {
+      initialStatus = 'failed';
+      initialError =
+        'No connected VPS/Coolify node is available to build this application. Register a VPS under Hosting Services → Multi-VPS Cluster, or set COOLIFY_API_URL and COOLIFY_API_TOKEN.';
+      logs.push(deploymentLogLine('❌', 'Hosting engine unavailable', initialError));
+      logs.push(deploymentLogLine('💡', 'Note', 'Static HTML/React apps can still run without a VPS if they contain a built index.html.'));
+    }
+
+    if (githubWebhookId) {
+      logs.push(deploymentLogLine('🔗', 'GitHub Auto-Sync', 'Webhook installed. Push-to-deploy is active.'));
+    } else if (sourceType === 'github') {
+      logs.push(deploymentLogLine('ℹ️', 'GitHub Auto-Sync', 'Connect GitHub in the dashboard to enable zero-config auto-sync.'));
+    }
 
     const envString = JSON.stringify(envVariables || {});
 
@@ -1961,8 +2180,8 @@ cloudRouter.post('/deployments', authenticateToken, async (req: AuthenticatedReq
         coolify_app_uuid, container_id, live_url, assigned_subdomain,
         last_deployed_at, last_logs, env_variables, webhook_secret, root_dir
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-        'running', $15, $16, $17, $18, CURRENT_TIMESTAMP, $19, $20, $21, $22
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+        NULL, NULL, $16, $17, CURRENT_TIMESTAMP, $18, $19, $20, $21
       ) RETURNING *`,
       [
         deploymentId,
@@ -1979,11 +2198,10 @@ cloudRouter.post('/deployments', authenticateToken, async (req: AuthenticatedReq
         buildCommand,
         startCommand,
         Number(internalPort),
-        coolifyApp.appUuid,
-        coolifyApp.containerId,
+        initialStatus,
         directLiveUrl,
         subdomain,
-        initialLogs + (githubWebhookId ? `\n[${now}] 🔗 [GitHub Auto-Sync] Webhook automatically installed on GitHub repo! Continuous deployment active.` : `\n[${now}] ℹ️ [GitHub Auto-Sync] Connect GitHub in Dashboard to enable zero-config auto-sync.`),
+        logs.join('\n'),
         envString,
         webhookSecret,
         rootDir || '/'
@@ -1997,14 +2215,96 @@ cloudRouter.post('/deployments', authenticateToken, async (req: AuthenticatedReq
       );
     }
 
-    if (server) {
-      await query('UPDATE cloud_servers SET hosted_apps_count = hosted_apps_count + 1 WHERE id = $1', [server.id]);
+    let deploymentRecord = inserted.rows[0];
+
+    if (coolifyConfigured) {
+      try {
+        logs.push(deploymentLogLine('📦', 'Coolify', 'Creating application resource...'));
+        const coolifyApp = await adapter.createApplication({
+          name,
+          sourceType,
+          gitRepoUrl,
+          gitBranch,
+          framework,
+          buildCommand,
+          startCommand,
+          internalPort: Number(internalPort),
+          envVariables
+        });
+        logs.push(deploymentLogLine('✅', 'Coolify', `Application created (${coolifyApp.appUuid}).`));
+
+        logs.push(deploymentLogLine('🔨', 'Build', `Dispatching build command "${buildCommand || 'auto'}"...`));
+        const deployResult = await adapter.deployApplication(coolifyApp.appUuid);
+        logs.push(
+          deploymentLogLine(
+            '⏳',
+            'Build queued',
+            `Coolify deployment ${deployResult.deploymentId} (status: ${deployResult.status}).`
+          )
+        );
+        logs.push(
+          deploymentLogLine('ℹ️', 'Live logs', 'Build output will be fetched from Coolify. Click Refresh in the logs view.')
+        );
+
+        const updated = await query(
+          `UPDATE cloud_deployments
+           SET coolify_app_uuid = $1, container_id = $2, coolify_deployment_uuid = $3,
+               status = 'building', last_logs = $4, live_url = $5, assigned_subdomain = $6,
+               last_deployed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $7 RETURNING *`,
+          [
+            coolifyApp.appUuid,
+            coolifyApp.containerId || null,
+            deployResult.deploymentId,
+            logs.join('\n'),
+            coolifyApp.liveUrl || directLiveUrl,
+            subdomain,
+            deploymentId
+          ]
+        );
+        deploymentRecord = updated.rows[0];
+
+        if (server) {
+          await query('UPDATE cloud_servers SET hosted_apps_count = hosted_apps_count + 1 WHERE id = $1', [server.id]);
+        }
+
+        return res.json({
+          success: true,
+          message: '🚀 Deployment started. Build logs will appear as Coolify completes the build.',
+          deployment: deploymentRecord,
+          logs: logs.join('\n')
+        });
+      } catch (deployErr: any) {
+        logs.push(deploymentLogLine('❌', 'Deployment failed', deployErr?.message || String(deployErr)));
+        const failed = await query(
+          `UPDATE cloud_deployments
+           SET status = 'failed', last_logs = $1, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $2 RETURNING *`,
+          [logs.join('\n'), deploymentId]
+        );
+        return res.status(502).json({
+          success: false,
+          error: `Deployment failed: ${deployErr?.message || deployErr}`,
+          logs: logs.join('\n'),
+          deployment: failed.rows[0]
+        });
+      }
     }
 
-    return res.json({
-      success: true,
-      message: '🎉 Application deployed successfully!',
-      deployment: inserted.rows[0]
+    if (initialStatus === 'running') {
+      return res.json({
+        success: true,
+        message: '✅ Static application is live through the Benix Cloud edge proxy.',
+        deployment: deploymentRecord,
+        logs: logs.join('\n')
+      });
+    }
+
+    return res.status(502).json({
+      success: false,
+      error: initialError || 'Deployment failed.',
+      logs: logs.join('\n'),
+      deployment: deploymentRecord
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -2039,27 +2339,41 @@ cloudRouter.put('/deployments/:id/settings', authenticateToken, async (req: Auth
     const now = new Date().toISOString();
     const parsedEnv = typeof envVariables === 'object' && envVariables ? envVariables : (updatedEnv ? JSON.parse(updatedEnv) : {});
     const envCount = Object.keys(parsedEnv).length;
-    const updatedLogs = `${current.last_logs || ''}\n` +
-      `[${now}] ⚙️ [Settings Updated] Configuration and ${envCount} environment variable(s) updated by user.\n` +
-      `[${now}] 🔄 Redeploying container with new runtime settings...`;
+    let updatedLogs = `${current.last_logs || ''}\n` +
+      `[${now}] ⚙️ [Settings Updated] Configuration and ${envCount} environment variable(s) updated by user.`;
+    let nextStatus = current.status === 'failed' ? 'failed' : 'running';
+    let redeployError = '';
 
     // For VPS / Coolify integration: Sync environment variables and trigger rebuild if Coolify is connected
-    if (current.coolify_app_uuid && current.server_id) {
-      try {
-        const srvRes = await query('SELECT * FROM cloud_servers WHERE id = $1', [current.server_id]);
-        if (srvRes.rowCount > 0 && srvRes.rows[0].coolify_api_url && srvRes.rows[0].coolify_api_token_encrypted) {
-          const adapter = new CoolifyAdapter({
-            apiUrl: srvRes.rows[0].coolify_api_url,
-            apiToken: srvRes.rows[0].coolify_api_token_encrypted
-          });
+    if (current.coolify_app_uuid) {
+      const adapter = await getDeploymentAdapter(current.server_id);
+      if (adapter.isConfigured()) {
+        try {
+          updatedLogs += `\n[${now}] 🔄 [Redeploy] Syncing environment variables and rebuilding...`;
           if (typeof parsedEnv === 'object') {
-            await adapter.updateEnvironmentVariables(current.coolify_app_uuid, parsedEnv);
+            const envSync = await adapter.updateEnvironmentVariables(current.coolify_app_uuid, parsedEnv);
+            if (!envSync.success) {
+              throw new Error(envSync.message);
+            }
           }
-          await adapter.deployApplication(current.coolify_app_uuid);
+          const deployResult = await adapter.deployApplication(current.coolify_app_uuid);
+          nextStatus = 'building';
+          updatedLogs += `\n[${now}] ⏳ [Redeploy] Coolify deployment ${deployResult.deploymentId} queued.`;
+          await query('UPDATE cloud_deployments SET coolify_deployment_uuid = $1 WHERE id = $2', [
+            deployResult.deploymentId,
+            depId
+          ]);
+        } catch (coolifyErr: any) {
+          nextStatus = 'failed';
+          redeployError = coolifyErr?.message || String(coolifyErr);
+          updatedLogs += `\n[${now}] ❌ [Redeploy failed] ${redeployError}`;
         }
-      } catch (coolifyErr: any) {
-        console.warn('[Coolify Sync Warning on settings update]:', coolifyErr.message);
       }
+    } else if (current.status === 'running' && !isStaticFramework(current.framework)) {
+      // No Coolify application is linked, so a dynamic app cannot be rebuilt.
+      nextStatus = 'failed';
+      redeployError = 'No Coolify application is linked to this deployment.';
+      updatedLogs += `\n[${now}] ❌ [Redeploy failed] ${redeployError}`;
     }
 
     const result = await query(
@@ -2067,14 +2381,40 @@ cloudRouter.put('/deployments/:id/settings', authenticateToken, async (req: Auth
        SET name = $1, git_branch = $2, build_command = $3, start_command = $4,
            internal_port = $5, root_dir = $6, env_variables = $7, last_logs = $8,
            live_url = $9, assigned_subdomain = $10,
-           status = 'running', last_deployed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $11 AND user_id = $12 RETURNING *`,
-      [updatedName, updatedBranch, updatedBuildCmd, updatedStartCmd, updatedPort, updatedRootDir, updatedEnv, updatedLogs, liveUrl, subdomain, depId, userId]
+           status = $11, last_deployed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $12 AND user_id = $13 RETURNING *`,
+      [
+        updatedName,
+        updatedBranch,
+        updatedBuildCmd,
+        updatedStartCmd,
+        updatedPort,
+        updatedRootDir,
+        updatedEnv,
+        updatedLogs,
+        liveUrl,
+        subdomain,
+        nextStatus,
+        depId,
+        userId
+      ]
     );
+
+    if (redeployError) {
+      return res.status(502).json({
+        success: false,
+        error: `Settings saved, but redeploy failed: ${redeployError}`,
+        logs: updatedLogs,
+        deployment: result.rows[0]
+      });
+    }
 
     return res.json({
       success: true,
-      message: '⚙️ Application settings and environment variables saved successfully!',
+      message:
+        nextStatus === 'building'
+          ? '⚙️ Settings saved. A new build has been queued.'
+          : '⚙️ Application settings and environment variables saved successfully!',
       deployment: result.rows[0]
     });
   } catch (err: any) {
@@ -2096,40 +2436,130 @@ cloudRouter.post('/deployments/:id/redeploy', authenticateToken, async (req: Aut
 
     const now = new Date().toISOString();
     const envCount = dep.env_variables ? Object.keys(JSON.parse(dep.env_variables || '{}')).length : 0;
-    const updatedLogs = `${dep.last_logs || ''}\n` +
+    let updatedLogs = `${dep.last_logs || ''}\n` +
       `[${now}] 🔄 [Manual Redeploy Triggered]\n` +
       `[${now}] 📦 Pulling branch: ${dep.git_branch || 'main'}...\n` +
-      `[${now}] 🔐 Re-injecting ${envCount} environment variable(s)...\n` +
-      `[${now}] ⚙️ Executing: ${dep.build_command || 'npm run build'}...\n` +
-      `[${now}] 🚀 Service reloaded on port ${dep.internal_port}.\n` +
-      `[${now}] ✅ Redeploy completed successfully. Status: RUNNING.`;
+      `[${now}] 🔐 Re-injecting ${envCount} environment variable(s)...`;
 
-    // For VPS / Coolify integration: Trigger container rebuild in Coolify
-    if (dep.coolify_app_uuid && dep.server_id) {
-      try {
-        const srvRes = await query('SELECT * FROM cloud_servers WHERE id = $1', [dep.server_id]);
-        if (srvRes.rowCount > 0 && srvRes.rows[0].coolify_api_url && srvRes.rows[0].coolify_api_token_encrypted) {
-          const adapter = new CoolifyAdapter({
-            apiUrl: srvRes.rows[0].coolify_api_url,
-            apiToken: srvRes.rows[0].coolify_api_token_encrypted
-          });
-          await adapter.deployApplication(dep.coolify_app_uuid);
+    let nextStatus = 'running';
+    let redeployError = '';
+    let deploymentUuid = dep.coolify_deployment_uuid || null;
+
+    if (dep.coolify_app_uuid) {
+      const adapter = await getDeploymentAdapter(dep.server_id);
+      if (adapter.isConfigured()) {
+        try {
+          updatedLogs += `\n[${now}] ⚙️ Dispatching build: ${dep.build_command || 'npm run build'}...`;
+          const deployResult = await adapter.deployApplication(dep.coolify_app_uuid);
+          deploymentUuid = deployResult.deploymentId;
+          nextStatus = 'building';
+          updatedLogs += `\n[${now}] ⏳ Coolify deployment ${deployResult.deploymentId} queued (${deployResult.status}).`;
+          updatedLogs += `\n[${now}] ℹ️ Build output will be fetched from Coolify. Click Refresh in the logs view.`;
+        } catch (coolifyErr: any) {
+          redeployError = coolifyErr?.message || String(coolifyErr);
+          nextStatus = 'failed';
+          updatedLogs += `\n[${now}] ❌ [Redeploy failed] ${redeployError}`;
         }
-      } catch (coolifyErr: any) {
-        console.warn('[Coolify Redeploy Warning]:', coolifyErr.message);
+      } else if (isStaticFramework(dep.framework)) {
+        // Static apps do not need a container rebuild; the edge serves the latest commit.
+        nextStatus = 'running';
+        updatedLogs += `\n[${now}] 🌐 Edge proxy will serve the latest commit from ${dep.git_branch || 'main'}.`;
+      } else {
+        redeployError = 'No connected VPS/Coolify node is configured for this deployment.';
+        nextStatus = 'failed';
+        updatedLogs += `\n[${now}] ❌ [Redeploy failed] ${redeployError}`;
       }
+    } else if (!isStaticFramework(dep.framework)) {
+      redeployError = 'No Coolify application is linked to this deployment.';
+      nextStatus = 'failed';
+      updatedLogs += `\n[${now}] ❌ [Redeploy failed] ${redeployError}`;
+    } else {
+      updatedLogs += `\n[${now}] 🌐 Static app: edge proxy serves the latest commit from ${dep.git_branch || 'main'}.`;
     }
 
     const safeName = (dep.name || '').toLowerCase().replace(/[^a-z0-9]/g, '-');
     const liveUrl = `https://benix.space/l/${safeName}`;
     const result = await query(
       `UPDATE cloud_deployments
-       SET status = 'running', last_deployed_at = CURRENT_TIMESTAMP, last_logs = $1, live_url = $2, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $3 RETURNING *`,
-      [updatedLogs, liveUrl, depId]
+       SET status = $1, last_deployed_at = CURRENT_TIMESTAMP, last_logs = $2, live_url = $3,
+           coolify_deployment_uuid = $4, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $5 RETURNING *`,
+      [nextStatus, updatedLogs, liveUrl, deploymentUuid, depId]
     );
 
-    return res.json({ success: true, message: '🎉 Application redeployed successfully!', deployment: result.rows[0] });
+    if (redeployError) {
+      return res.status(502).json({
+        success: false,
+        error: `Redeploy failed: ${redeployError}`,
+        logs: updatedLogs,
+        deployment: result.rows[0]
+      });
+    }
+
+    return res.json({
+      success: true,
+      message:
+        nextStatus === 'building'
+          ? '🚀 Redeploy queued. Build logs will appear as Coolify completes the build.'
+          : '🎉 Application updated successfully!',
+      deployment: result.rows[0]
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * Fetch live deployment logs and status from Coolify.
+ * Also persists the mapped status so the dashboard reflects real failures.
+ */
+cloudRouter.get('/deployments/:id/logs', authenticateToken, async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = req.user?.id;
+    const depId = req.params.id;
+    const depRes = await query(
+      'SELECT * FROM cloud_deployments WHERE id = $1 AND (user_id = $2 OR $3 = true)',
+      [depId, userId, req.user?.role === 'admin' || req.user?.role === 'superadmin']
+    );
+    if (depRes.rowCount === 0) return res.status(404).json({ error: 'Deployment not found' });
+
+    const dep = depRes.rows[0];
+    let liveLogs = dep.live_logs || '';
+    let fetched = false;
+
+    if (dep.coolify_app_uuid) {
+      const adapter = await getDeploymentAdapter(dep.server_id);
+      if (adapter.isConfigured() && (dep.coolify_deployment_uuid || dep.coolify_app_uuid)) {
+        try {
+          const info = await adapter.getDeploymentInfo(dep.coolify_deployment_uuid || '', dep.coolify_app_uuid);
+          fetched = true;
+          if (info.logs) liveLogs = info.logs;
+
+          const mappedStatus = mapCoolifyStatus(info.status);
+          if (mappedStatus) {
+            dep.status = mappedStatus;
+            await query(
+              'UPDATE cloud_deployments SET status = $1, live_logs = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3',
+              [mappedStatus, liveLogs, depId]
+            );
+          } else if (liveLogs) {
+            await query(
+              'UPDATE cloud_deployments SET live_logs = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+              [liveLogs, depId]
+            );
+          }
+        } catch {}
+      }
+    }
+
+    return res.json({
+      success: true,
+      fetched,
+      status: dep.status,
+      last_logs: dep.last_logs || '',
+      live_logs: liveLogs,
+      logs: [dep.last_logs, liveLogs].filter(Boolean).join('\n')
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
   }
@@ -2207,19 +2637,83 @@ cloudRouter.post('/deployments/:id/action', authenticateToken, async (req: Authe
 
     const safeName = (dep.name || '').toLowerCase().replace(/[^a-z0-9]/g, '-');
     const liveUrl = `https://benix.space/l/${safeName}`;
+    let nextStatus = dep.status;
+    let actionError = '';
+    let logs = dep.last_logs || '';
 
     if (action === 'restart') {
-      const logs = `${dep.last_logs || ''}\n[${now}] 🔄 Service restarted on port ${dep.internal_port}.`;
-      await query("UPDATE cloud_deployments SET status = 'running', last_deployed_at = CURRENT_TIMESTAMP, last_logs = $1, live_url = $2 WHERE id = $3", [logs, liveUrl, depId]);
+      const adapter = await getDeploymentAdapter(dep.server_id);
+      if (dep.coolify_app_uuid && adapter.isConfigured()) {
+        try {
+          await adapter.restartApplication(dep.coolify_app_uuid);
+          nextStatus = 'running';
+          logs += `\n${deploymentLogLine('🔄', 'Restart', `Container restarted on port ${dep.internal_port}.`)}`;
+        } catch (restartErr: any) {
+          actionError = restartErr?.message || String(restartErr);
+          nextStatus = 'failed';
+          logs += `\n${deploymentLogLine('❌', 'Restart failed', actionError)}`;
+        }
+      } else if (isStaticFramework(dep.framework)) {
+        nextStatus = 'running';
+        logs += `\n${deploymentLogLine('🌐', 'Edge', 'Static app is served by the edge proxy; nothing to restart.')}`;
+      } else {
+        actionError = 'No connected VPS/Coolify node is configured for this deployment.';
+        nextStatus = 'failed';
+        logs += `\n${deploymentLogLine('❌', 'Restart failed', actionError)}`;
+      }
     } else if (action === 'stop') {
-      const logs = `${dep.last_logs || ''}\n[${now}] 🛑 Service stopped by user.`;
-      await query("UPDATE cloud_deployments SET status = 'stopped', last_logs = $1 WHERE id = $2", [logs, depId]);
+      const adapter = await getDeploymentAdapter(dep.server_id);
+      if (dep.coolify_app_uuid && adapter.isConfigured()) {
+        try {
+          await adapter.stopApplication(dep.coolify_app_uuid);
+        } catch (stopErr: any) {
+          actionError = stopErr?.message || String(stopErr);
+        }
+      }
+      nextStatus = 'stopped';
+      logs += `\n${deploymentLogLine('🛑', 'Stop', 'Service stopped by user.')}`;
     } else if (action === 'redeploy') {
-      const logs = `${dep.last_logs || ''}\n[${now}] 🔄 Clean build and redeploy completed.`;
-      await query("UPDATE cloud_deployments SET status = 'running', last_deployed_at = CURRENT_TIMESTAMP, last_logs = $1, live_url = $2 WHERE id = $3", [logs, liveUrl, depId]);
+      const adapter = await getDeploymentAdapter(dep.server_id);
+      if (dep.coolify_app_uuid && adapter.isConfigured()) {
+        try {
+          logs += `\n${deploymentLogLine('⚙️', 'Build', `Triggering build: ${dep.build_command || 'auto'}...`)}`;
+          const deployResult = await adapter.deployApplication(dep.coolify_app_uuid);
+          nextStatus = 'building';
+          logs += `\n${deploymentLogLine('⏳', 'Build queued', `Coolify deployment ${deployResult.deploymentId} (${deployResult.status}).`)}`;
+          await query('UPDATE cloud_deployments SET coolify_deployment_uuid = $1 WHERE id = $2', [
+            deployResult.deploymentId,
+            depId
+          ]);
+        } catch (deployErr: any) {
+          actionError = deployErr?.message || String(deployErr);
+          nextStatus = 'failed';
+          logs += `\n${deploymentLogLine('❌', 'Redeploy failed', actionError)}`;
+        }
+      } else if (isStaticFramework(dep.framework)) {
+        nextStatus = 'running';
+        logs += `\n${deploymentLogLine('🌐', 'Edge', 'Static app: edge proxy serves the latest commit.')}`;
+      } else {
+        actionError = 'No connected VPS/Coolify node is configured for this deployment.';
+        nextStatus = 'failed';
+        logs += `\n${deploymentLogLine('❌', 'Redeploy failed', actionError)}`;
+      }
     }
 
-    return res.json({ success: true, message: `Container action [${action}] executed successfully!` });
+    await query(
+      'UPDATE cloud_deployments SET status = $1, last_deployed_at = CURRENT_TIMESTAMP, last_logs = $2, live_url = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $4',
+      [nextStatus, logs, liveUrl, depId]
+    );
+
+    if (actionError) {
+      return res.status(502).json({
+        success: false,
+        error: `Container action [${action}] failed: ${actionError}`,
+        logs,
+        status: nextStatus
+      });
+    }
+
+    return res.json({ success: true, message: `Container action [${action}] executed successfully!`, logs, status: nextStatus });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
   }
