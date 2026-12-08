@@ -454,6 +454,16 @@ export const MessagesPage: React.FC = () => {
   };
 
   // Load groups from PostgreSQL chat_groups
+  // A chat should only be marked read when the user can actually see it.
+  const isActivelyViewingChat = () => {
+    if (typeof document === 'undefined') return false;
+    if (document.hidden) return false;
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      return mobileView === 'chat';
+    }
+    return true;
+  };
+
   const fetchGroups = () => {
     const token = getAuthToken();
     if (!token) return;
@@ -533,12 +543,12 @@ export const MessagesPage: React.FC = () => {
       .catch(() => {});
   }, [user]);
 
-  // Load messages when active partner changes
+  // Load messages when active partner changes (only when the chat is visible)
   useEffect(() => {
-    if (activePartnerId) {
+    if (activePartnerId && activePartnerId !== 'support' && isActivelyViewingChat()) {
       fetchMessages(activePartnerId);
     }
-  }, [activePartnerId]);
+  }, [activePartnerId, mobileView]);
 
   // Real-time Chat Polling (2.5 seconds) for instant messaging, delivered/read receipts and push notifications
   useEffect(() => {
@@ -550,13 +560,13 @@ export const MessagesPage: React.FC = () => {
 
     const interval = setInterval(() => {
       fetchConversations();
-      if (activePartnerId && activePartnerId !== 'support') {
+      if (activePartnerId && activePartnerId !== 'support' && isActivelyViewingChat()) {
         fetchMessages(activePartnerId);
       }
     }, 6000);
 
     return () => clearInterval(interval);
-  }, [user, activePartnerId]);
+  }, [user, activePartnerId, mobileView]);
 
   // Sync active partner's privacy mode & message restrictions
   useEffect(() => {
@@ -957,6 +967,8 @@ export const MessagesPage: React.FC = () => {
       c.lastMessage.toLowerCase().includes(searchFilter.toLowerCase())
   );
 
+  const totalUnreadChats = conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
+
   const filteredContacts = contacts.filter(
     (c) =>
       c.name.toLowerCase().includes(searchFilter.toLowerCase()) ||
@@ -987,6 +999,11 @@ export const MessagesPage: React.FC = () => {
               <h1 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
                 <MessageSquare className="w-5 h-5 text-emerald-400" />
                 <span>Benix WhatsApp Messenger</span>
+                {totalUnreadChats > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black shadow-md">
+                    {totalUnreadChats > 99 ? '99+' : totalUnreadChats} unread
+                  </span>
+                )}
               </h1>
               <p className="text-[10px] text-slate-400">Direct chats, groups, broadcasts & verified contacts</p>
             </div>
@@ -1065,6 +1082,11 @@ export const MessagesPage: React.FC = () => {
               >
                 <MessageSquare className="w-3.5 h-3.5" />
                 <span>Chats</span>
+                {totalUnreadChats > 0 && (
+                  <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-[9px] font-black text-white flex items-center justify-center shrink-0">
+                    {totalUnreadChats > 99 ? '99+' : totalUnreadChats}
+                  </span>
+                )}
               </button>
 
               <button

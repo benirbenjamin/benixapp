@@ -66,7 +66,7 @@ export const Navbar: React.FC = () => {
   const { user, wallet, logout, hasAppProfile } = useAuth();
   const { formatAmount } = useCurrency();
   const { isInstalled, installApp, hasUpdate, applyUpdate } = usePwa();
-  const { totalBadgeCount, inboxBadgeCount } = useInAppActions();
+  const { totalBadgeCount, notificationBadgeCount, inboxBadgeCount } = useInAppActions();
   const { toggleExpanded, openMobile } = useSidebar();
   const { t } = useLanguage();
   const location = useLocation();
@@ -234,9 +234,9 @@ export const Navbar: React.FC = () => {
                 title="In-App Notifications & Actions"
               >
                 <Bell className="w-5 h-5" />
-                {totalBadgeCount > 0 && (
+                {notificationBadgeCount > 0 && (
                   <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-[10px] font-black text-white flex items-center justify-center border-2 border-[#0B0E14] shadow-md animate-pulse">
-                    {totalBadgeCount}
+                    {notificationBadgeCount}
                   </span>
                 )}
               </button>

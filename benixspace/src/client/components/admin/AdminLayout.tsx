@@ -17,7 +17,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [customLogo, setCustomLogo] = useState<string>('/logo.png');
-  const { totalBadgeCount } = useInAppActions();
+  const { notificationBadgeCount } = useInAppActions();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -234,9 +234,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
             title="Platform Activities"
           >
             <Bell className="w-5 h-5 text-amber-400" />
-            {totalBadgeCount > 0 && (
+            {notificationBadgeCount > 0 && (
               <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-rose-600 text-[9px] font-black text-white flex items-center justify-center border-2 border-[#111724]">
-                {totalBadgeCount}
+                {notificationBadgeCount}
               </span>
             )}
           </button>
@@ -386,9 +386,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
               title="Platform Activities & Alerts"
             >
               <Bell className="w-5 h-5 text-amber-400" />
-              {totalBadgeCount > 0 && (
+              {notificationBadgeCount > 0 && (
                 <span className="absolute -top-1 -right-1 min-w-[19px] h-[19px] px-1 rounded-full bg-rose-600 text-[10px] font-black text-white flex items-center justify-center border-2 border-[#111724] shadow-md animate-pulse">
-                  {totalBadgeCount}
+                  {notificationBadgeCount}
                 </span>
               )}
             </button>

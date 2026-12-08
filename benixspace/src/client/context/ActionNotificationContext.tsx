@@ -40,6 +40,7 @@ export interface InAppActionItem {
 interface ActionNotificationContextType {
   items: InAppActionItem[];
   totalBadgeCount: number;
+  notificationBadgeCount: number;
   inboxBadgeCount: number;
   markAsRead: (id: string) => void;
   markAllAsRead: () => void;
@@ -50,6 +51,7 @@ interface ActionNotificationContextType {
 const ActionNotificationContext = createContext<ActionNotificationContextType>({
   items: [],
   totalBadgeCount: 0,
+  notificationBadgeCount: 0,
   inboxBadgeCount: 0,
   markAsRead: () => {},
   markAllAsRead: () => {},
@@ -333,21 +335,25 @@ export const ActionNotificationProvider: React.FC<{ children: React.ReactNode }>
     return [...serverNotifications, ...computedActions, ...customNotifications];
   }, [serverNotifications, computedActions, customNotifications]);
 
-  // Total unread/actionable items badge count
+  // Total unread/actionable items badge count (notification bell)
   const totalBadgeCount = useMemo(() => {
-    return allItems.filter(item => item.unread).length + unreadChatCount;
-  }, [allItems, unreadChatCount]);
+    return allItems.filter(item => item.unread).length;
+  }, [allItems]);
 
-  // Inbox specific badge count (actions related to inbox or real unread direct messages from chat)
-  const inboxBadgeCount = useMemo(() => {
-    const actionInboxCount = allItems.filter(item => item.unread && (item.category === 'inbox' || item.category === 'dating')).length;
-    return unreadChatCount > 0 ? unreadChatCount : actionInboxCount;
-  }, [allItems, unreadChatCount]);
+  // Actual unread notifications only (server events + user notifications).
+  // Derived onboarding actions are intentionally excluded so the bell never
+  // shows a "new notification" badge for a task the user has not triggered.
+  const notificationBadgeCount = useMemo(() => {
+    return [...serverNotifications, ...customNotifications].filter(item => item.unread).length;
+  }, [serverNotifications, customNotifications]);
 
-  // Sync badge count with OS/PWA tray app badge
+  // Inbox badge is strictly the number of unread direct chat messages.
+  const inboxBadgeCount = useMemo(() => unreadChatCount, [unreadChatCount]);
+
+  // Sync badge count with OS/PWA tray app badge (notifications + chat).
   useEffect(() => {
-    setBadgeCount(totalBadgeCount);
-  }, [totalBadgeCount, setBadgeCount]);
+    setBadgeCount(totalBadgeCount + unreadChatCount);
+  }, [totalBadgeCount, unreadChatCount, setBadgeCount]);
 
   const markAsRead = useCallback((id: string) => {
     setReadIds(prev => {
@@ -446,6 +452,7 @@ export const ActionNotificationProvider: React.FC<{ children: React.ReactNode }>
       value={{
         items: allItems,
         totalBadgeCount,
+        notificationBadgeCount,
         inboxBadgeCount,
         markAsRead,
         markAllAsRead,
