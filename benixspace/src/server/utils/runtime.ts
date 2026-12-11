@@ -32,12 +32,17 @@ export interface RuntimeProfile {
   deployments: {
     staticSites: boolean;
     dynamicApps: boolean;
-    engine: 'edge-static-proxy' | 'coolify-vps';
+    engine: 'edge-static-proxy' | 'coolify-vps' | 'vercel';
     requiresConnectedServerForDynamicApps: boolean;
   };
   coolify: {
     configured: boolean;
     apiUrl: string | null;
+  };
+  vercel: {
+    configured: boolean;
+    teamId: string | null;
+    projectPrefix: string;
   };
 }
 
@@ -68,6 +73,8 @@ export function getRuntimeProfile(): RuntimeProfile {
   const coolifyApiUrl = readEnv('COOLIFY_API_URL');
   const coolifyToken = readEnv('COOLIFY_API_TOKEN');
   const coolifyConfigured = Boolean(coolifyApiUrl && coolifyToken);
+  const vercelToken = readEnv('VERCEL_TOKEN') || readEnv('VERCEL_ACCESS_TOKEN');
+  const vercelConfigured = Boolean(vercelToken);
   const databaseConfigured = hasDatabaseConfig();
 
   // MySQL/MariaDB can only be provisioned from a long lived VPS runtime.
@@ -93,14 +100,19 @@ export function getRuntimeProfile(): RuntimeProfile {
     deployments: {
       // Static sites can always be served by the platform edge proxy.
       staticSites: true,
-      // Dynamic Node/PHP/Python containers require a connected Coolify VPS.
-      dynamicApps: coolifyConfigured || !isServerless,
-      engine: coolifyConfigured ? 'coolify-vps' : 'edge-static-proxy',
-      requiresConnectedServerForDynamicApps: true
+      // Dynamic apps can run on Coolify (VPS) or deploy natively to Vercel.
+      dynamicApps: coolifyConfigured || vercelConfigured || !isServerless,
+      engine: coolifyConfigured ? 'coolify-vps' : vercelConfigured ? 'vercel' : 'edge-static-proxy',
+      requiresConnectedServerForDynamicApps: !coolifyConfigured && !vercelConfigured
     },
     coolify: {
       configured: coolifyConfigured,
       apiUrl: coolifyApiUrl || null
+    },
+    vercel: {
+      configured: vercelConfigured,
+      teamId: readEnv('VERCEL_TEAM_ID') || null,
+      projectPrefix: readEnv('VERCEL_PROJECT_PREFIX') || 'benix'
     }
   };
 }
@@ -121,6 +133,7 @@ export function getEnvironmentReadiness() {
       (configured(['FLUTTERWAVE_SECRET_KEY']) || configured(['FLUTTERWAVE_PUBLIC_KEY'])) &&
       configured(['PAWAPAY_API_TOKEN']),
     coolify: configured(['COOLIFY_API_URL']) && configured(['COOLIFY_API_TOKEN']),
+    vercel: configured(['VERCEL_TOKEN', 'VERCEL_ACCESS_TOKEN']),
     cron: configured(['CRON_SECRET']),
     appUrl: configured(['APP_URL'])
   };

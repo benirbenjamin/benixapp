@@ -7,6 +7,8 @@ import { AppAccessWizardModal } from '../../components/modals/AppAccessWizardMod
 import { LiveTVPlayer } from '../../components/player/LiveTVPlayer';
 import { SidebarRecommendationsMixedAds } from '../../components/ads/SidebarRecommendationsMixedAds';
 import { CompanionAdBanner } from '../../components/ads/CompanionAdBanner';
+import { AdSenseUnit } from '../../components/common/AdSenseUnit';
+import { ADS_CONFIG } from '../../config/ads';
 import { TVLiveChat } from '../../components/chat/TVLiveChat';
 import { SeoHead } from '../../components/common/SeoHead';
 import {
@@ -286,6 +288,19 @@ export const TvPage: React.FC = () => {
               />
             </div>
           </div>
+        </div>
+
+        {/* Inline responsive ad (compact) */}
+        <div className="my-6 max-w-4xl mx-auto w-full">
+          <AdSenseUnit
+            slot={ADS_CONFIG.SLOTS.IN_FEED_BANNER}
+            clientId={ADS_CONFIG.CLIENT_ID}
+            format="auto"
+            responsive={true}
+            minHeight={90}
+            maxHeight={250}
+            timeoutMs={6000}
+          />
         </div>
 
         {/* Stations Grid */}

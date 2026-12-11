@@ -1886,6 +1886,7 @@ export const CloudDashboardPage: React.FC = () => {
                             </div>
                             <div className="text-[11px] text-slate-400 uppercase">
                               {dep.framework} • Port {dep.internal_port} • Branch: {dep.git_branch || 'main'}
+                              {dep.hosting_engine ? ` • ${dep.hosting_engine}` : ''}
                             </div>
                           </div>
                         </div>
@@ -1911,11 +1912,11 @@ export const CloudDashboardPage: React.FC = () => {
                         </span>
                         <div className="flex items-center gap-2 shrink-0">
                           <a
-                            href={`https://benix.space/l/${safeName}`}
+                            href={dep.hosting_engine === 'vercel' ? effectiveLiveUrl : `https://benix.space/l/${safeName}`}
                             target="_blank"
                             rel="noreferrer"
                             className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 font-bold flex items-center gap-1 text-[11px] transition"
-                            title="Direct Cloud Route (Guaranteed No-DNS Fallback)"
+                            title={dep.hosting_engine === 'vercel' ? 'Open Vercel deployment' : 'Direct Cloud Route (Guaranteed No-DNS Fallback)'}
                           >
                             <span>Open App</span>
                             <ExternalLink className="w-3 h-3" />

@@ -5,6 +5,7 @@ import { query, hasValidDbConfig } from '../db/db';
 import { authenticateToken, requireAdminRole, requireStaffRole, AuthenticatedRequest } from '../auth/auth';
 import { CloudBillingService } from '../services/cloud/cloudBillingService';
 import { CoolifyAdapter } from '../services/cloud/coolifyAdapter';
+import { VercelAdapter } from '../services/cloud/vercelAdapter';
 import { WalletService } from '../services/walletService';
 import { initCloudDb } from '../db/initCloudDb';
 import { getRuntimeProfile, getEnvironmentReadiness } from '../utils/runtime';
@@ -65,13 +66,15 @@ cloudRouter.get('/platform-status', async (req, res) => {
     runtime,
     environment: getEnvironmentReadiness(),
     hosting: {
-      // A "connected space" is a registered hosting node that is not offline.
-      connectedSpace: activeServers.length > 0,
+      // A "connected space" is either a registered VPS node or a configured
+      // Vercel token for native Vercel deployments.
+      connectedSpace: activeServers.length > 0 || runtime.vercel.configured,
       connectedServers: activeServers.length,
       totalServers: servers.length,
       canHostStaticSites: runtime.deployments.staticSites,
-      canHostDynamicApps:
-        runtime.deployments.dynamicApps || activeServers.length > 0,
+      canHostDynamicApps: runtime.deployments.dynamicApps,
+      canHostOnVercel: runtime.vercel.configured,
+      canHostOnVps: activeServers.length > 0 || runtime.coolify.configured,
       canCreatePostgres: runtime.database.postgres && runtime.database.configured,
       canCreateMysql:
         runtime.database.mysql &&
@@ -104,6 +107,9 @@ cloudRouter.get('/admin/env-check', authenticateToken, requireStaffRole, (req, r
     { key: 'CRON_SECRET', group: 'Automation', required: false, aliases: [] },
     { key: 'COOLIFY_API_URL', group: 'Hosting / VPS', required: false, aliases: [] },
     { key: 'COOLIFY_API_TOKEN', group: 'Hosting / VPS', required: false, aliases: [] },
+    { key: 'VERCEL_TOKEN', group: 'Hosting / Vercel', required: false, aliases: ['VERCEL_ACCESS_TOKEN'] },
+    { key: 'VERCEL_TEAM_ID', group: 'Hosting / Vercel', required: false, aliases: [] },
+    { key: 'VERCEL_PROJECT_PREFIX', group: 'Hosting / Vercel', required: false, aliases: [] },
     { key: 'RESEND_API_KEY', group: 'Email', required: false, aliases: [] },
     { key: 'SMTP_HOST', group: 'Email', required: false, aliases: [] },
     { key: 'SMTP_PORT', group: 'Email', required: false, aliases: [] },
@@ -763,13 +769,45 @@ cloudRouter.post('/deployments/:id/manual-sync', authenticateToken, async (req: 
 
     let nextStatus = 'running';
     let syncError = '';
+    let vercelDeploymentId = dep.vercel_deployment_id || null;
     let newLogs = `${dep.last_logs || ''}\n${deploymentLogLine(
       '🔄',
       'Manual Sync',
       `Pulled latest commit #${commitHash} ("${commitMessage}") from ${owner}/${repo} (${branch}) by ${commitAuthor}.`
     )}`;
 
-    if (dep.coolify_app_uuid) {
+    if (dep.vercel_deployment_id || dep.hosting_engine === 'vercel') {
+      const vercelAdapter = getHostingVercelAdapter();
+      if (vercelAdapter.isConfigured() && dep.git_repo_url) {
+        try {
+          newLogs += `\n${deploymentLogLine('▲', 'Build', 'Triggering a new Vercel deployment...')}`;
+          const repoId = await getGithubRepoId(dep.git_repo_url, token);
+          const vercelResult = await vercelAdapter.createDeployment({
+            name: vercelProjectName(dep.name, dep.user_id),
+            framework: dep.framework,
+            sourceType: dep.source_type,
+            gitRepoUrl: dep.git_repo_url,
+            gitBranch: dep.git_branch || branch,
+            repoId,
+            buildCommand: dep.build_command,
+            startCommand: dep.start_command,
+            rootDir: dep.root_dir,
+            envVariables: dep.env_variables ? JSON.parse(dep.env_variables) : {}
+          });
+          vercelDeploymentId = vercelResult.id;
+          nextStatus = 'building';
+          newLogs += `\n${deploymentLogLine('⏳', 'Build queued', `Vercel deployment ${vercelResult.id} (${vercelResult.readyState}).`)}`;
+        } catch (vercelErr: any) {
+          syncError = vercelErr?.message || String(vercelErr);
+          nextStatus = 'failed';
+          newLogs += `\n${deploymentLogLine('❌', 'Build failed', syncError)}`;
+        }
+      } else {
+        syncError = 'Vercel hosting is not configured or this deployment has no GitHub source.';
+        nextStatus = 'failed';
+        newLogs += `\n${deploymentLogLine('❌', 'Sync failed', syncError)}`;
+      }
+    } else if (dep.coolify_app_uuid) {
       const adapter = await getDeploymentAdapter(dep.server_id);
       if (adapter.isConfigured()) {
         try {
@@ -805,9 +843,10 @@ cloudRouter.post('/deployments/:id/manual-sync', authenticateToken, async (req: 
     const liveUrl = `https://benix.space/l/${safeName}`;
     const updated = await query(
       `UPDATE cloud_deployments
-       SET git_commit_hash = $1, last_logs = $2, last_deployed_at = CURRENT_TIMESTAMP, status = $3, live_url = $4, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $5 RETURNING *`,
-      [commitHash, newLogs, nextStatus, liveUrl, depId]
+       SET git_commit_hash = $1, last_logs = $2, last_deployed_at = CURRENT_TIMESTAMP, status = $3, live_url = $4,
+           vercel_deployment_id = $5, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $6 RETURNING *`,
+      [commitHash, newLogs, nextStatus, liveUrl, vercelDeploymentId, depId]
     );
 
     if (syncError) {
@@ -1892,8 +1931,40 @@ cloudRouter.post('/webhooks/github', async (req, res) => {
 
       let nextStatus = 'running';
       let deployError = '';
+      let vercelDeploymentId = dep.vercel_deployment_id || null;
 
-      if (dep.coolify_app_uuid) {
+      if (dep.vercel_deployment_id || dep.hosting_engine === 'vercel') {
+        const vercelAdapter = getHostingVercelAdapter();
+        if (vercelAdapter.isConfigured() && dep.source_type === 'github' && dep.git_repo_url) {
+          try {
+            updatedLogs += `\n[${now}] ▲ Triggering a new Vercel deployment...`;
+            const repoId = await getGithubRepoId(dep.git_repo_url, '');
+            const vercelResult = await vercelAdapter.createDeployment({
+              name: vercelProjectName(dep.name, dep.user_id),
+              framework: dep.framework,
+              sourceType: dep.source_type,
+              gitRepoUrl: dep.git_repo_url,
+              gitBranch: dep.git_branch,
+              repoId,
+              buildCommand: dep.build_command,
+              startCommand: dep.start_command,
+              rootDir: dep.root_dir,
+              envVariables: envMap
+            });
+            vercelDeploymentId = vercelResult.id;
+            nextStatus = 'building';
+            updatedLogs += `\n[${now}] ⏳ Vercel deployment ${vercelResult.id} queued (${vercelResult.readyState}).`;
+          } catch (vercelErr: any) {
+            deployError = vercelErr?.message || String(vercelErr);
+            nextStatus = 'failed';
+            updatedLogs += `\n[${now}] ❌ [Auto-deploy failed] ${deployError}`;
+          }
+        } else {
+          deployError = 'Vercel hosting is not configured or this deployment has no GitHub source.';
+          nextStatus = 'failed';
+          updatedLogs += `\n[${now}] ❌ [Auto-deploy failed] ${deployError}`;
+        }
+      } else if (dep.coolify_app_uuid) {
         const adapter = await getDeploymentAdapter(dep.server_id);
         if (adapter.isConfigured()) {
           try {
@@ -1935,9 +2006,10 @@ cloudRouter.post('/webhooks/github', async (req, res) => {
              last_deployed_at = CURRENT_TIMESTAMP,
              last_logs = $3,
              live_url = $4,
+             vercel_deployment_id = $5,
              updated_at = CURRENT_TIMESTAMP
-         WHERE id = $5`,
-        [nextStatus, shortSha, updatedLogs, liveUrl, deploymentId]
+         WHERE id = $6`,
+        [nextStatus, shortSha, updatedLogs, liveUrl, vercelDeploymentId, deploymentId]
       );
 
       return res.json({
@@ -1991,6 +2063,48 @@ function mapCoolifyStatus(status: string): 'queued' | 'building' | 'running' | '
     return 'building';
   }
   return '';
+}
+
+function mapVercelStatus(readyState: string): 'queued' | 'building' | 'running' | 'failed' | '' {
+  const s = String(readyState || '').toUpperCase().trim();
+  if (!s) return '';
+  if (['QUEUED', 'INITIALIZING'].includes(s)) return 'queued';
+  if (['BUILDING'].includes(s)) return 'building';
+  if (['READY'].includes(s)) return 'running';
+  if (['ERROR', 'CANCELED', 'CANCELLED'].includes(s)) return 'failed';
+  return '';
+}
+
+async function getGithubRepoId(gitRepoUrl: string, token?: string): Promise<number | undefined> {
+  const match =
+    String(gitRepoUrl || '').match(/github\.com[/:]([^/]+)\/([^/.]+)(?:\.git)?/i) ||
+    String(gitRepoUrl || '').match(/^([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_.-]+)$/);
+  if (!match) return undefined;
+  try {
+    const headers: Record<string, string> = {
+      'User-Agent': 'BenixSpace-Cloud',
+      Accept: 'application/vnd.github+json'
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`https://api.github.com/repos/${match[1]}/${match[2].replace(/\.git$/, '')}`, {
+      headers
+    });
+    if (!res.ok) return undefined;
+    const data: any = await res.json();
+    return typeof data?.id === 'number' ? data.id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function getHostingVercelAdapter(): VercelAdapter {
+  return new VercelAdapter();
+}
+
+/** Stable, collision-free Vercel project name for each customer + app. */
+function vercelProjectName(name: string, userId: string | number | null | undefined): string {
+  const suffix = String(userId || '').replace(/[^a-zA-Z0-9]/g, '').slice(-6) || 'app';
+  return `${name}-${suffix}`;
 }
 
 function deploymentLogLine(icon: string, step: string, message: string): string {
@@ -2125,7 +2239,10 @@ cloudRouter.post('/deployments', authenticateToken, async (req: AuthenticatedReq
       apiToken: server?.coolify_api_token_encrypted
     });
     const coolifyConfigured = adapter.isConfigured();
+    const vercelAdapter = getHostingVercelAdapter();
+    const vercelConfigured = vercelAdapter.isConfigured();
 
+    let hostingEngine: 'coolify' | 'vercel' | 'edge-static' = 'edge-static';
     let initialStatus = 'building';
     let initialError = '';
     const logs: string[] = [
@@ -2136,6 +2253,7 @@ cloudRouter.post('/deployments', authenticateToken, async (req: AuthenticatedReq
     ];
 
     if (coolifyConfigured) {
+      hostingEngine = 'coolify';
       initialStatus = 'building';
       logs.push(
         deploymentLogLine(
@@ -2144,7 +2262,18 @@ cloudRouter.post('/deployments', authenticateToken, async (req: AuthenticatedReq
           `Using hosting node "${server?.name || 'Coolify environment'}" (${server?.public_ip || 'COOLIFY_API_URL'}).`
         )
       );
+    } else if (vercelConfigured && sourceType === 'github' && gitRepoUrl) {
+      hostingEngine = 'vercel';
+      initialStatus = 'building';
+      logs.push(
+        deploymentLogLine(
+          '▲',
+          'Vercel',
+          'Deploying through the platform Vercel account. No VPS is required for this project.'
+        )
+      );
     } else if (isStaticFramework(framework) && sourceType === 'github' && gitRepoUrl) {
+      hostingEngine = 'edge-static';
       const check = await verifyGithubStaticApp(gitRepoUrl, gitBranch, githubToken, framework);
       if (check.ok) {
         initialStatus = 'running';
@@ -2154,14 +2283,27 @@ cloudRouter.post('/deployments', authenticateToken, async (req: AuthenticatedReq
         initialStatus = 'failed';
         initialError = `Static deployment failed: ${check.message}`;
         logs.push(deploymentLogLine('❌', 'Static validation failed', check.message));
-        logs.push(deploymentLogLine('💡', 'Fix', 'Commit a built index.html with its assets, or connect a VPS/Coolify node to run a build.'));
+        logs.push(
+          deploymentLogLine(
+            '💡',
+            'Fix',
+            'Commit a built index.html with its assets, add VERCEL_TOKEN for native Vercel builds, or connect a VPS/Coolify node.'
+          )
+        );
       }
     } else {
       initialStatus = 'failed';
-      initialError =
-        'No connected VPS/Coolify node is available to build this application. Register a VPS under Hosting Services → Multi-VPS Cluster, or set COOLIFY_API_URL and COOLIFY_API_TOKEN.';
+      initialError = vercelConfigured
+        ? 'Vercel hosting currently supports GitHub repositories. Use a VPS/Coolify node for ZIP archives or PHP projects.'
+        : 'No Vercel token or VPS/Coolify node is available to build this application. Add VERCEL_TOKEN for Vercel hosting, or register a VPS under Hosting Services → Multi-VPS Cluster.';
       logs.push(deploymentLogLine('❌', 'Hosting engine unavailable', initialError));
-      logs.push(deploymentLogLine('💡', 'Note', 'Static HTML/React apps can still run without a VPS if they contain a built index.html.'));
+      logs.push(
+        deploymentLogLine(
+          '💡',
+          'Note',
+          'Static HTML/React apps can still run without a VPS if they contain a built index.html. Add VERCEL_TOKEN to build GitHub projects directly on Vercel.'
+        )
+      );
     }
 
     if (githubWebhookId) {
@@ -2177,11 +2319,12 @@ cloudRouter.post('/deployments', authenticateToken, async (req: AuthenticatedReq
         id, project_id, user_id, server_id, name, framework, source_type,
         git_repo_url, git_branch, zip_storage_path, zip_original_name,
         build_command, start_command, internal_port, status,
-        coolify_app_uuid, container_id, live_url, assigned_subdomain,
+        coolify_app_uuid, container_id, vercel_deployment_id, vercel_project_id, hosting_engine,
+        live_url, assigned_subdomain,
         last_deployed_at, last_logs, env_variables, webhook_secret, root_dir
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-        NULL, NULL, $16, $17, CURRENT_TIMESTAMP, $18, $19, $20, $21
+        NULL, NULL, NULL, NULL, $16, $17, $18, CURRENT_TIMESTAMP, $19, $20, $21, $22
       ) RETURNING *`,
       [
         deploymentId,
@@ -2199,6 +2342,7 @@ cloudRouter.post('/deployments', authenticateToken, async (req: AuthenticatedReq
         startCommand,
         Number(internalPort),
         initialStatus,
+        hostingEngine,
         directLiveUrl,
         subdomain,
         logs.join('\n'),
@@ -2289,6 +2433,68 @@ cloudRouter.post('/deployments', authenticateToken, async (req: AuthenticatedReq
           deployment: failed.rows[0]
         });
       }
+    } else if (hostingEngine === 'vercel') {
+      try {
+        logs.push(deploymentLogLine('▲', 'Vercel', 'Creating deployment...'));
+        const repoId = await getGithubRepoId(gitRepoUrl || '', githubToken);
+        const vercelDeployment = await vercelAdapter.createDeployment({
+          name: vercelProjectName(name, userId),
+          framework,
+          sourceType,
+          gitRepoUrl,
+          gitBranch,
+          repoId,
+          buildCommand,
+          startCommand,
+          rootDir,
+          envVariables
+        });
+        logs.push(deploymentLogLine('✅', 'Vercel', `Deployment created (${vercelDeployment.id}).`));
+        logs.push(
+          deploymentLogLine(
+            '⏳',
+            'Build queued',
+            `State: ${vercelDeployment.readyState}. URL: ${vercelDeployment.url || 'pending'}.`
+          )
+        );
+        logs.push(deploymentLogLine('ℹ️', 'Live logs', 'Click Refresh to pull Vercel build events.'));
+
+        const updated = await query(
+          `UPDATE cloud_deployments
+           SET vercel_deployment_id = $1, vercel_project_id = $2, hosting_engine = 'vercel',
+               status = 'building', last_logs = $3, live_url = $4,
+               last_deployed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $5 RETURNING *`,
+          [
+            vercelDeployment.id,
+            vercelDeployment.projectId || null,
+            logs.join('\n'),
+            vercelDeployment.url || directLiveUrl,
+            deploymentId
+          ]
+        );
+
+        return res.json({
+          success: true,
+          message: '🚀 Vercel deployment started. Build logs will update as Vercel finishes.',
+          deployment: updated.rows[0],
+          logs: logs.join('\n')
+        });
+      } catch (vercelErr: any) {
+        logs.push(deploymentLogLine('❌', 'Vercel deployment failed', vercelErr?.message || String(vercelErr)));
+        const failed = await query(
+          `UPDATE cloud_deployments
+           SET status = 'failed', last_logs = $1, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $2 RETURNING *`,
+          [logs.join('\n'), deploymentId]
+        );
+        return res.status(502).json({
+          success: false,
+          error: `Vercel deployment failed: ${vercelErr?.message || vercelErr}`,
+          logs: logs.join('\n'),
+          deployment: failed.rows[0]
+        });
+      }
     }
 
     if (initialStatus === 'running') {
@@ -2344,8 +2550,42 @@ cloudRouter.put('/deployments/:id/settings', authenticateToken, async (req: Auth
     let nextStatus = current.status === 'failed' ? 'failed' : 'running';
     let redeployError = '';
 
-    // For VPS / Coolify integration: Sync environment variables and trigger rebuild if Coolify is connected
-    if (current.coolify_app_uuid) {
+    // Vercel hosting: create a new deployment with the updated settings/env
+    if (current.vercel_deployment_id || current.hosting_engine === 'vercel') {
+      const vercelAdapter = getHostingVercelAdapter();
+      if (vercelAdapter.isConfigured() && current.source_type === 'github' && current.git_repo_url) {
+        try {
+          updatedLogs += `\n[${now}] ▲ [Redeploy] Dispatching a new Vercel deployment...`;
+          const repoId = await getGithubRepoId(current.git_repo_url, '');
+          const vercelResult = await vercelAdapter.createDeployment({
+            name: vercelProjectName(updatedName, current.user_id),
+            framework: current.framework,
+            sourceType: current.source_type,
+            gitRepoUrl: current.git_repo_url,
+            gitBranch: updatedBranch,
+            repoId,
+            buildCommand: updatedBuildCmd,
+            startCommand: updatedStartCmd,
+            rootDir: updatedRootDir,
+            envVariables: parsedEnv
+          });
+          nextStatus = 'building';
+          updatedLogs += `\n[${now}] ⏳ Vercel deployment ${vercelResult.id} queued (${vercelResult.readyState}).`;
+          await query('UPDATE cloud_deployments SET vercel_deployment_id = $1 WHERE id = $2', [
+            vercelResult.id,
+            depId
+          ]);
+        } catch (vercelErr: any) {
+          nextStatus = 'failed';
+          redeployError = vercelErr?.message || String(vercelErr);
+          updatedLogs += `\n[${now}] ❌ [Redeploy failed] ${redeployError}`;
+        }
+      } else {
+        nextStatus = 'failed';
+        redeployError = 'Vercel hosting is not configured or this deployment has no GitHub source.';
+        updatedLogs += `\n[${now}] ❌ [Redeploy failed] ${redeployError}`;
+      }
+    } else if (current.coolify_app_uuid) {
       const adapter = await getDeploymentAdapter(current.server_id);
       if (adapter.isConfigured()) {
         try {
@@ -2443,15 +2683,48 @@ cloudRouter.post('/deployments/:id/redeploy', authenticateToken, async (req: Aut
 
     let nextStatus = 'running';
     let redeployError = '';
-    let deploymentUuid = dep.coolify_deployment_uuid || null;
+    let coolifyDeploymentUuid = dep.coolify_deployment_uuid || null;
+    let vercelDeploymentId = dep.vercel_deployment_id || null;
 
-    if (dep.coolify_app_uuid) {
+    if (dep.vercel_deployment_id || dep.hosting_engine === 'vercel') {
+      const vercelAdapter = getHostingVercelAdapter();
+      if (vercelAdapter.isConfigured() && dep.source_type === 'github' && dep.git_repo_url) {
+        try {
+          updatedLogs += `\n[${now}] ▲ Dispatching a new Vercel deployment...`;
+          const repoId = await getGithubRepoId(dep.git_repo_url, '');
+          const vercelResult = await vercelAdapter.createDeployment({
+            name: vercelProjectName(dep.name, dep.user_id),
+            framework: dep.framework,
+            sourceType: dep.source_type,
+            gitRepoUrl: dep.git_repo_url,
+            gitBranch: dep.git_branch,
+            repoId,
+            buildCommand: dep.build_command,
+            startCommand: dep.start_command,
+            rootDir: dep.root_dir,
+            envVariables: dep.env_variables ? JSON.parse(dep.env_variables) : {}
+          });
+          vercelDeploymentId = vercelResult.id;
+          nextStatus = 'building';
+          updatedLogs += `\n[${now}] ⏳ Vercel deployment ${vercelResult.id} queued (${vercelResult.readyState}).`;
+          if (vercelResult.url) updatedLogs += `\n[${now}] 🌐 ${vercelResult.url}`;
+        } catch (vercelErr: any) {
+          redeployError = vercelErr?.message || String(vercelErr);
+          nextStatus = 'failed';
+          updatedLogs += `\n[${now}] ❌ [Redeploy failed] ${redeployError}`;
+        }
+      } else {
+        redeployError = 'Vercel hosting is not configured or this deployment has no GitHub source.';
+        nextStatus = 'failed';
+        updatedLogs += `\n[${now}] ❌ [Redeploy failed] ${redeployError}`;
+      }
+    } else if (dep.coolify_app_uuid) {
       const adapter = await getDeploymentAdapter(dep.server_id);
       if (adapter.isConfigured()) {
         try {
           updatedLogs += `\n[${now}] ⚙️ Dispatching build: ${dep.build_command || 'npm run build'}...`;
           const deployResult = await adapter.deployApplication(dep.coolify_app_uuid);
-          deploymentUuid = deployResult.deploymentId;
+          coolifyDeploymentUuid = deployResult.deploymentId;
           nextStatus = 'building';
           updatedLogs += `\n[${now}] ⏳ Coolify deployment ${deployResult.deploymentId} queued (${deployResult.status}).`;
           updatedLogs += `\n[${now}] ℹ️ Build output will be fetched from Coolify. Click Refresh in the logs view.`;
@@ -2470,7 +2743,7 @@ cloudRouter.post('/deployments/:id/redeploy', authenticateToken, async (req: Aut
         updatedLogs += `\n[${now}] ❌ [Redeploy failed] ${redeployError}`;
       }
     } else if (!isStaticFramework(dep.framework)) {
-      redeployError = 'No Coolify application is linked to this deployment.';
+      redeployError = 'No hosting engine is linked to this deployment.';
       nextStatus = 'failed';
       updatedLogs += `\n[${now}] ❌ [Redeploy failed] ${redeployError}`;
     } else {
@@ -2482,9 +2755,9 @@ cloudRouter.post('/deployments/:id/redeploy', authenticateToken, async (req: Aut
     const result = await query(
       `UPDATE cloud_deployments
        SET status = $1, last_deployed_at = CURRENT_TIMESTAMP, last_logs = $2, live_url = $3,
-           coolify_deployment_uuid = $4, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $5 RETURNING *`,
-      [nextStatus, updatedLogs, liveUrl, deploymentUuid, depId]
+           coolify_deployment_uuid = $4, vercel_deployment_id = $5, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $6 RETURNING *`,
+      [nextStatus, updatedLogs, liveUrl, coolifyDeploymentUuid, vercelDeploymentId, depId]
     );
 
     if (redeployError) {
@@ -2527,7 +2800,26 @@ cloudRouter.get('/deployments/:id/logs', authenticateToken, async (req: Authenti
     let liveLogs = dep.live_logs || '';
     let fetched = false;
 
-    if (dep.coolify_app_uuid) {
+    if (dep.vercel_deployment_id) {
+      const vercelAdapter = getHostingVercelAdapter();
+      if (vercelAdapter.isConfigured()) {
+        try {
+          const info = await vercelAdapter.getDeployment(dep.vercel_deployment_id);
+          fetched = true;
+          if (info) {
+            const mappedStatus = mapVercelStatus(info.readyState);
+            if (mappedStatus) dep.status = mappedStatus;
+            const vercelLogs = await vercelAdapter.getDeploymentLogs(dep.vercel_deployment_id);
+            if (vercelLogs) liveLogs = vercelLogs;
+            const liveUrl = info.url || dep.live_url;
+            await query(
+              'UPDATE cloud_deployments SET status = $1, live_logs = $2, live_url = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $4',
+              [dep.status, liveLogs, liveUrl, depId]
+            );
+          }
+        } catch {}
+      }
+    } else if (dep.coolify_app_uuid) {
       const adapter = await getDeploymentAdapter(dep.server_id);
       if (adapter.isConfigured() && (dep.coolify_deployment_uuid || dep.coolify_app_uuid)) {
         try {
@@ -2600,6 +2892,18 @@ cloudRouter.delete('/deployments/:id', authenticateToken, async (req: Authentica
       }
     }
 
+    // For Vercel hosting: delete the remote deployment
+    if (dep.vercel_deployment_id) {
+      const vercelAdapter = getHostingVercelAdapter();
+      if (vercelAdapter.isConfigured()) {
+        try {
+          await vercelAdapter.deleteDeployment(dep.vercel_deployment_id);
+        } catch (vercelErr: any) {
+          console.warn('[Vercel Delete Warning]:', vercelErr.message);
+        }
+      }
+    }
+
     // 2. Mark this deployment (and any duplicate/orphaned copies with the same name) as deleted
     await query(
       `UPDATE cloud_deployments
@@ -2640,41 +2944,86 @@ cloudRouter.post('/deployments/:id/action', authenticateToken, async (req: Authe
     let nextStatus = dep.status;
     let actionError = '';
     let logs = dep.last_logs || '';
+    const isVercelDeployment = Boolean(dep.vercel_deployment_id || dep.hosting_engine === 'vercel');
+
+    const triggerVercelRedeploy = async () => {
+      const vercelAdapter = getHostingVercelAdapter();
+      if (!vercelAdapter.isConfigured() || !dep.git_repo_url) {
+        actionError = 'Vercel hosting is not configured or this deployment has no GitHub source.';
+        nextStatus = 'failed';
+        logs += `\n${deploymentLogLine('❌', 'Redeploy failed', actionError)}`;
+        return;
+      }
+      try {
+        const repoId = await getGithubRepoId(dep.git_repo_url, '');
+        const result = await vercelAdapter.createDeployment({
+          name: vercelProjectName(dep.name, dep.user_id),
+          framework: dep.framework,
+          sourceType: dep.source_type,
+          gitRepoUrl: dep.git_repo_url,
+          gitBranch: dep.git_branch,
+          repoId,
+          buildCommand: dep.build_command,
+          startCommand: dep.start_command,
+          rootDir: dep.root_dir,
+          envVariables: dep.env_variables ? JSON.parse(dep.env_variables) : {}
+        });
+        nextStatus = 'building';
+        logs += `\n${deploymentLogLine('▲', 'Vercel', `Deployment ${result.id} queued (${result.readyState}).`)}`;
+        await query('UPDATE cloud_deployments SET vercel_deployment_id = $1 WHERE id = $2', [result.id, depId]);
+      } catch (vercelErr: any) {
+        actionError = vercelErr?.message || String(vercelErr);
+        nextStatus = 'failed';
+        logs += `\n${deploymentLogLine('❌', 'Redeploy failed', actionError)}`;
+      }
+    };
 
     if (action === 'restart') {
-      const adapter = await getDeploymentAdapter(dep.server_id);
-      if (dep.coolify_app_uuid && adapter.isConfigured()) {
-        try {
-          await adapter.restartApplication(dep.coolify_app_uuid);
+      if (isVercelDeployment) {
+        await triggerVercelRedeploy();
+      } else {
+        const adapter = await getDeploymentAdapter(dep.server_id);
+        if (dep.coolify_app_uuid && adapter.isConfigured()) {
+          try {
+            await adapter.restartApplication(dep.coolify_app_uuid);
+            nextStatus = 'running';
+            logs += `\n${deploymentLogLine('🔄', 'Restart', `Container restarted on port ${dep.internal_port}.`)}`;
+          } catch (restartErr: any) {
+            actionError = restartErr?.message || String(restartErr);
+            nextStatus = 'failed';
+            logs += `\n${deploymentLogLine('❌', 'Restart failed', actionError)}`;
+          }
+        } else if (isStaticFramework(dep.framework)) {
           nextStatus = 'running';
-          logs += `\n${deploymentLogLine('🔄', 'Restart', `Container restarted on port ${dep.internal_port}.`)}`;
-        } catch (restartErr: any) {
-          actionError = restartErr?.message || String(restartErr);
+          logs += `\n${deploymentLogLine('🌐', 'Edge', 'Static app is served by the edge proxy; nothing to restart.')}`;
+        } else {
+          actionError = 'No hosting engine is configured for this deployment.';
           nextStatus = 'failed';
           logs += `\n${deploymentLogLine('❌', 'Restart failed', actionError)}`;
         }
-      } else if (isStaticFramework(dep.framework)) {
-        nextStatus = 'running';
-        logs += `\n${deploymentLogLine('🌐', 'Edge', 'Static app is served by the edge proxy; nothing to restart.')}`;
-      } else {
-        actionError = 'No connected VPS/Coolify node is configured for this deployment.';
-        nextStatus = 'failed';
-        logs += `\n${deploymentLogLine('❌', 'Restart failed', actionError)}`;
       }
     } else if (action === 'stop') {
-      const adapter = await getDeploymentAdapter(dep.server_id);
-      if (dep.coolify_app_uuid && adapter.isConfigured()) {
-        try {
-          await adapter.stopApplication(dep.coolify_app_uuid);
-        } catch (stopErr: any) {
-          actionError = stopErr?.message || String(stopErr);
+      if (isVercelDeployment) {
+        nextStatus = 'stopped';
+        logs += `\n${deploymentLogLine('🛑', 'Stop', 'Vercel deployments cannot be paused through the API; marked as stopped.')}`;
+      } else {
+        const adapter = await getDeploymentAdapter(dep.server_id);
+        if (dep.coolify_app_uuid && adapter.isConfigured()) {
+          try {
+            await adapter.stopApplication(dep.coolify_app_uuid);
+          } catch (stopErr: any) {
+            actionError = stopErr?.message || String(stopErr);
+          }
         }
+        nextStatus = 'stopped';
+        logs += `\n${deploymentLogLine('🛑', 'Stop', 'Service stopped by user.')}`;
       }
-      nextStatus = 'stopped';
-      logs += `\n${deploymentLogLine('🛑', 'Stop', 'Service stopped by user.')}`;
     } else if (action === 'redeploy') {
-      const adapter = await getDeploymentAdapter(dep.server_id);
-      if (dep.coolify_app_uuid && adapter.isConfigured()) {
+      if (isVercelDeployment) {
+        await triggerVercelRedeploy();
+      } else {
+        const adapter = await getDeploymentAdapter(dep.server_id);
+        if (dep.coolify_app_uuid && adapter.isConfigured()) {
         try {
           logs += `\n${deploymentLogLine('⚙️', 'Build', `Triggering build: ${dep.build_command || 'auto'}...`)}`;
           const deployResult = await adapter.deployApplication(dep.coolify_app_uuid);
@@ -2689,13 +3038,14 @@ cloudRouter.post('/deployments/:id/action', authenticateToken, async (req: Authe
           nextStatus = 'failed';
           logs += `\n${deploymentLogLine('❌', 'Redeploy failed', actionError)}`;
         }
-      } else if (isStaticFramework(dep.framework)) {
-        nextStatus = 'running';
-        logs += `\n${deploymentLogLine('🌐', 'Edge', 'Static app: edge proxy serves the latest commit.')}`;
-      } else {
-        actionError = 'No connected VPS/Coolify node is configured for this deployment.';
-        nextStatus = 'failed';
-        logs += `\n${deploymentLogLine('❌', 'Redeploy failed', actionError)}`;
+        } else if (isStaticFramework(dep.framework)) {
+          nextStatus = 'running';
+          logs += `\n${deploymentLogLine('🌐', 'Edge', 'Static app: edge proxy serves the latest commit.')}`;
+        } else {
+          actionError = 'No hosting engine is configured for this deployment.';
+          nextStatus = 'failed';
+          logs += `\n${deploymentLogLine('❌', 'Redeploy failed', actionError)}`;
+        }
       }
     }
 

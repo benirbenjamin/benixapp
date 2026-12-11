@@ -5,6 +5,8 @@ import { usePlayer } from '../../context/PlayerContext';
 import { fetchRadioStations, deriveStationCountry, type Station } from '../../services/mediaService';
 import { AppAccessWizardModal } from '../../components/modals/AppAccessWizardModal';
 import { CompanionAdBanner } from '../../components/ads/CompanionAdBanner';
+import { AdSenseUnit } from '../../components/common/AdSenseUnit';
+import { ADS_CONFIG } from '../../config/ads';
 import { SeoHead } from '../../components/common/SeoHead';
 import {
   Radio,
@@ -341,6 +343,19 @@ export const RadioPage: React.FC = () => {
               />
             </div>
           </div>
+        </div>
+
+        {/* Inline responsive ad (compact) */}
+        <div className="my-6 max-w-4xl mx-auto w-full">
+          <AdSenseUnit
+            slot={ADS_CONFIG.SLOTS.IN_FEED_BANNER}
+            clientId={ADS_CONFIG.CLIENT_ID}
+            format="auto"
+            responsive={true}
+            minHeight={90}
+            maxHeight={250}
+            timeoutMs={6000}
+          />
         </div>
 
         {/* Stations Grid */}

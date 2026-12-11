@@ -142,6 +142,9 @@ CREATE TABLE IF NOT EXISTS cloud_deployments (
   coolify_app_uuid VARCHAR(255),
   container_id VARCHAR(255),
   coolify_deployment_uuid VARCHAR(255),
+  vercel_deployment_id VARCHAR(255),
+  vercel_project_id VARCHAR(255),
+  hosting_engine VARCHAR(50), -- 'coolify' | 'vercel' | 'edge-static'
   live_url VARCHAR(500),
   assigned_subdomain VARCHAR(255), -- e.g. myapp.apps.benix.space
   cpu_limit NUMERIC(5,2),

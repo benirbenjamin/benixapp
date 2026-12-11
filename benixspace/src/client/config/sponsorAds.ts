@@ -80,6 +80,71 @@ export const getEffectiveCustomAd = (
 };
 
 /**
+ * Returns a submitted video ad only (no hardcoded fallback).
+ */
+export const getSubmittedVideoAd = (
+  customAds: any[],
+  slotIndex: number = 0
+): SponsorAdItem | null => {
+  const videoCustomAds = (customAds || []).filter(
+    (a) => a.mediaType === 'video' || a.videoUrl || (a.mediaUrl && a.mediaUrl.endsWith('.mp4'))
+  );
+  if (videoCustomAds.length === 0) return null;
+  const ad = videoCustomAds[Math.floor(slotIndex) % videoCustomAds.length];
+  return {
+    id: ad.id || `custom-video-ad-${slotIndex}`,
+    title: ad.title || 'Sponsored Video Partner',
+    description: ad.description || 'Promoted video ad • Supporting creator monetization',
+    mediaUrl: ad.mediaUrl || '/logo.png',
+    videoUrl: ad.videoUrl || ad.mediaUrl,
+    mediaType: 'video',
+    targetUrl: ad.targetUrl || '/dashboard#wallet',
+    ctaText: ad.ctaText || 'Learn More'
+  };
+};
+
+/**
+ * Returns a submitted banner/image ad only (no hardcoded fallback).
+ */
+export const getSubmittedBannerAd = (
+  customAds: any[],
+  slotIndex: number = 0
+): SponsorAdItem | null => {
+  const bannerAds = (customAds || []).filter(
+    (a) => a.mediaType !== 'video' && (!a.mediaUrl || !a.mediaUrl.endsWith('.mp4'))
+  );
+  if (bannerAds.length === 0) return null;
+  const ad = bannerAds[Math.floor(slotIndex) % bannerAds.length];
+  return {
+    id: ad.id || `custom-banner-ad-${slotIndex}`,
+    title: ad.title || 'Sponsored Partner',
+    description: ad.description || 'Promoted sponsor • Creator earns ad revenue',
+    mediaUrl: ad.mediaUrl || '/logo.png',
+    mediaType: 'image',
+    targetUrl: ad.targetUrl || '/dashboard#wallet',
+    ctaText: ad.ctaText || 'Learn More'
+  };
+};
+
+const HARDCODED_AD_COOLDOWN_MS = 30 * 60 * 1000;
+
+/** Hardcoded inventory is a last resort and should not appear often. */
+export function canUseHardcodedAd(): boolean {
+  try {
+    const last = Number(localStorage.getItem('benix_last_hardcoded_ad') || 0);
+    return !last || Date.now() - last > HARDCODED_AD_COOLDOWN_MS;
+  } catch {
+    return true;
+  }
+}
+
+export function markHardcodedAdUsed(): void {
+  try {
+    localStorage.setItem('benix_last_hardcoded_ad', String(Date.now()));
+  } catch {}
+}
+
+/**
  * Strictly returns a video ad (for Video playing, TV broadcast, and Single Ad Load)
  */
 export const getEffectiveVideoAd = (

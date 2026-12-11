@@ -17,6 +17,7 @@ import { ActionNotificationProvider } from './client/context/ActionNotificationC
 import { GlobalRadioPlayer } from './client/components/player/GlobalRadioPlayer';
 import { FloatingPipTV } from './client/components/player/FloatingPipTV';
 import { RadioAdModal } from './client/components/ads/RadioAdModal';
+import { GlobalAdScheduler } from './client/components/ads/GlobalAdScheduler';
 import { CoffeeProvider } from './client/context/CoffeeContext';
 import { FloatingCoffeeButton } from './client/components/coffee/FloatingCoffeeButton';
 import { BuyCoffeeModal } from './client/components/coffee/BuyCoffeeModal';
@@ -150,6 +151,7 @@ const GlobalPlayerLayer: React.FC = () => {
       <PwaInstallBanner />
       <FloatingCoffeeButton />
       <BuyCoffeeModal />
+      <GlobalAdScheduler />
       <RadioAdModal
         isOpen={showRadioAd}
         station={pendingRadioStation}

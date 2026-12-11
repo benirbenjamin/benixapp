@@ -444,12 +444,16 @@ export const CloudAdminPage: React.FC = () => {
                 <strong className={hostingCaps?.connectedServers ? 'text-emerald-400' : 'text-amber-400'}>
                   {hostingCaps?.connectedServers ?? 0}
                 </strong>
+                {' • '}Vercel hosting:{' '}
+                <strong className={hostingCaps?.canHostOnVercel ? 'text-emerald-400' : 'text-slate-500'}>
+                  {hostingCaps?.canHostOnVercel ? 'Available' : 'Not configured'}
+                </strong>
               </span>
             </div>
             <div className="text-[11px] text-slate-500 max-w-xl">
               {runtimeMode === 'vercel'
-                ? 'On Vercel, customer sites are served through the edge static proxy and PostgreSQL schemas live in the platform database. Connect a VPS to enable MySQL and Node containers.'
-                : 'Customer apps and MySQL/MariaDB databases run on connected VPS nodes. PostgreSQL databases are isolated schemas inside the platform database.'}
+                ? 'Vercel hosting is available for GitHub projects when VERCEL_TOKEN is set. Static sites also use the edge proxy, and PostgreSQL schemas live in the platform database. Connect a VPS for MySQL and container-based apps.'
+                : 'Customer apps run on Vercel (when VERCEL_TOKEN is set) or connected VPS nodes. PostgreSQL databases are isolated schemas inside the platform database.'}
             </div>
           </div>
         )}

@@ -1367,7 +1367,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
                                 minHeight={50}
                                 maxHeight={55}
                                 creatorName={item.authorName}
-                                timeoutMs={1800}
+                                timeoutMs={5000}
                                 onStatusChange={(status) => {
                                   if (status === 'unfilled') {
                                     setUnfilledGoogleSlots((prev) => ({ ...prev, [item.id]: true }));
@@ -1491,7 +1491,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
                     clientId="ca-pub-4078466828008985"
                     format="rectangle"
                     responsive={true}
-                    timeoutMs={1800}
+                    timeoutMs={6000}
                     onStatusChange={(status) => {
                       if (status === 'unfilled') {
                         const fallbackCustom = getEffectiveCustomAd(customAds, activeIndex);

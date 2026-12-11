@@ -1762,7 +1762,7 @@ export const HomePage: React.FC = () => {
                             clientId="ca-pub-4078466828008985"
                             format="rectangle"
                             responsive={true}
-                            timeoutMs={1800}
+                            timeoutMs={6000}
                             onStatusChange={(status) => {
                               if (status === 'unfilled') {
                                 const fallbackCustom = getEffectiveCustomAd(customAds, activeStoryIndex || 0);
@@ -2010,7 +2010,7 @@ export const HomePage: React.FC = () => {
                           minHeight={50}
                           maxHeight={55}
                           creatorName={currentStory.authorName || 'Creator'}
-                          timeoutMs={1800}
+                          timeoutMs={5000}
                           onStatusChange={(status) => {
                             if (status === 'unfilled') {
                               setStoryGoogleAdUnfilled(true);

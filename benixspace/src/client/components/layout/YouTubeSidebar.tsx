@@ -34,6 +34,8 @@ import { AppAccessWizardModal } from '../modals/AppAccessWizardModal';
 import { SubmitAdModal } from '../modals/SubmitAdModal';
 import { formatCurrencyCompact } from '../../utils/formatCurrency';
 import { useCurrency, CurrencyToggle } from '../../context/CurrencyContext';
+import { AdSenseUnit } from '../common/AdSenseUnit';
+import { ADS_CONFIG } from '../../config/ads';
 
 export const YouTubeSidebar: React.FC = () => {
   const { isExpanded, isMobileOpen, isMoreExpanded, closeMobile, toggleMore, toggleExpanded } = useSidebar();
@@ -530,6 +532,25 @@ export const YouTubeSidebar: React.FC = () => {
             </button>
           </div>
         )}
+
+        {/* SECTION 4b: Sidebar Sponsored Ad (responsive, compact) */}
+        <div className="pt-3 px-1">
+          <span className="block text-[9px] font-bold text-slate-500 uppercase tracking-widest text-center mb-1">
+            Sponsored
+          </span>
+          <div className="rounded-2xl border border-slate-800 bg-[#0E131E] p-1.5 flex items-center justify-center min-h-[110px] max-h-[250px] overflow-hidden">
+            <AdSenseUnit
+              slot={ADS_CONFIG.SLOTS.SIDEBAR_BANNER}
+              clientId={ADS_CONFIG.CLIENT_ID}
+              format="rectangle"
+              responsive={true}
+              className="my-0"
+              minHeight={110}
+              maxHeight={250}
+              timeoutMs={6000}
+            />
+          </div>
+        </div>
 
         {/* SECTION 5: Footer & Copyright (YouTube Style) */}
         <div className="pt-3 border-t border-slate-800/80 px-2 space-y-2 text-[11px] text-slate-400 leading-relaxed">

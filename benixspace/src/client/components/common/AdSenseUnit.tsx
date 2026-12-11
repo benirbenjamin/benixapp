@@ -37,7 +37,7 @@ export const AdSenseUnit: React.FC<AdSenseUnitProps> = ({
   isCompact = false,
   fallback,
   creatorName,
-  timeoutMs = 1800,
+  timeoutMs = 5000,
   onStatusChange,
 }) => {
   const insRef = useRef<HTMLModElement | null>(null);
@@ -146,11 +146,14 @@ export const AdSenseUnit: React.FC<AdSenseUnitProps> = ({
     </div>
   );
 
-  if (isUnfilled) {
+  if (isUnfilled && (fallback || isCompact)) {
     if (fallback) return <>{fallback}</>;
-    if (isCompact) return defaultCompactFallback;
-    return null;
+    return defaultCompactFallback;
   }
+
+  // Non-compact placements keep the <ins> mounted even before Google fills it,
+  // so a slow AdSense response can still render instead of leaving the slot
+  // permanently destroyed.
 
   const effectiveMinHeight = minHeight || style?.minHeight || (isCompact ? 50 : '90px');
   const effectiveMaxHeight = maxHeight || (isCompact ? 55 : undefined);
