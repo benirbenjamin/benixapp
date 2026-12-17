@@ -11404,13 +11404,16 @@ async function getAdminSeenSince(adminId: string, featureKey: string): Promise<s
 app.get('/api/admin/badges', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
   try {
     const adminId = String(req.user!.id);
-    const [usersSince, benixpaySince, blogSince, adsSince, smmSince, msgSince] = await Promise.all([
+    const [usersSince, benixpaySince, blogSince, adsSince, smmSince, msgSince, storiesSince, videosSince, monetizationSince] = await Promise.all([
       getAdminSeenSince(adminId, 'users'),
       getAdminSeenSince(adminId, 'benixpay'),
       getAdminSeenSince(adminId, 'blog_submissions'),
       getAdminSeenSince(adminId, 'ad_campaigns'),
       getAdminSeenSince(adminId, 'smm_orders'),
-      getAdminSeenSince(adminId, 'messages')
+      getAdminSeenSince(adminId, 'messages'),
+      getAdminSeenSince(adminId, 'stories'),
+      getAdminSeenSince(adminId, 'videos'),
+      getAdminSeenSince(adminId, 'monetization')
     ]);
 
     const count = async (sql: string, params: any[]): Promise<number> => {
@@ -11422,7 +11425,23 @@ app.get('/api/admin/badges', authenticateToken, requireAdminRole, async (req: Au
       }
     };
 
-    const [users, benixpay, blogSubmissions, pendingSubmissions, adCampaigns, smmOrders, messages, withdrawals] = await Promise.all([
+    const [
+      users,
+      benixpay,
+      blogSubmissions,
+      pendingSubmissions,
+      adCampaigns,
+      smmOrders,
+      messages,
+      withdrawals,
+      pendingManualDeposits,
+      pendingFlutterwaveDeposits,
+      pendingAds,
+      pendingKyc,
+      stories,
+      videos,
+      monetization
+    ] = await Promise.all([
       count(`SELECT COUNT(*)::int as count FROM core_users WHERE COALESCE(role,'user') NOT IN ('admin','superadmin') AND created_at > $1`, [usersSince]),
       count(`SELECT COUNT(*)::int as count FROM benixpay_merchants WHERE created_at > $1`, [benixpaySince]),
       count(`SELECT COUNT(*)::int as count FROM articles WHERE (is_user_submission = true OR status = 'pending_review') AND created_at > $1`, [blogSince]),
@@ -11430,19 +11449,34 @@ app.get('/api/admin/badges', authenticateToken, requireAdminRole, async (req: Au
       count(`SELECT COUNT(*)::int as count FROM core_custom_ads WHERE LOWER(COALESCE(status,'')) = 'pending' AND created_at > $1`, [adsSince]),
       count(`SELECT COUNT(*)::int as count FROM smm_orders WHERE LOWER(COALESCE(status,'')) = 'pending' AND created_at > $1`, [smmSince]),
       count(`SELECT COUNT(*)::int as count FROM contact_messages WHERE COALESCE(is_read, false) = false AND created_at > $1`, [msgSince]),
-      count(`SELECT COUNT(*)::int as count FROM core_withdrawals WHERE LOWER(COALESCE(status,'')) = 'pending'`, [])
+      count(`SELECT COUNT(*)::int as count FROM core_withdrawals WHERE LOWER(COALESCE(status,'')) = 'pending'`, []),
+      count(`SELECT COUNT(*)::int as count FROM wallet_manual_deposits WHERE LOWER(COALESCE(status,'')) = 'pending'`, []),
+      count(`SELECT COUNT(*)::int as count FROM pending_flutterwave_deposits WHERE LOWER(COALESCE(status,'')) = 'pending'`, []),
+      count(`SELECT COUNT(*)::int as count FROM core_custom_ads WHERE LOWER(COALESCE(status,'')) = 'pending'`, []),
+      count(`SELECT COUNT(*)::int as count FROM benixpay_merchants WHERE LOWER(COALESCE(kyc_status,'')) = 'pending'`, []),
+      count(`SELECT COUNT(*)::int as count FROM core_stories WHERE created_at > $1`, [storiesSince]),
+      count(`SELECT COUNT(*)::int as count FROM user_videos WHERE created_at > $1`, [videosSince]),
+      count(`SELECT COUNT(*)::int as count FROM core_users WHERE COALESCE(role,'user') NOT IN ('admin','superadmin') AND created_at > $1`, [monetizationSince])
     ]);
+
+    const deposits = pendingManualDeposits + pendingFlutterwaveDeposits;
 
     const badges = {
       users,
-      benixpay,
-      platform: users + benixpay,
+      benixpay: benixpay + pendingKyc,
+      platform: users + benixpay + deposits + pendingKyc,
       blog_submissions: blogSubmissions,
       pending_submissions: pendingSubmissions,
-      ad_campaigns: adCampaigns,
+      ad_campaigns: adCampaigns + pendingAds,
       smm_orders: smmOrders,
       messages,
-      withdrawals
+      withdrawals,
+      deposits,
+      pending_ads: pendingAds,
+      pending_kyc: pendingKyc,
+      stories,
+      videos,
+      monetization
     };
 
     return res.json({
@@ -11451,7 +11485,15 @@ app.get('/api/admin/badges', authenticateToken, requireAdminRole, async (req: Au
       settingsTotal: badges.platform + badges.blog_submissions + badges.ad_campaigns + badges.smm_orders + badges.messages
     });
   } catch (err: any) {
-    return res.json({ success: true, badges: { users: 0, benixpay: 0, platform: 0, blog_submissions: 0, pending_submissions: 0, ad_campaigns: 0, smm_orders: 0, messages: 0, withdrawals: 0 }, settingsTotal: 0 });
+    return res.json({
+      success: true,
+      badges: {
+        users: 0, benixpay: 0, platform: 0, blog_submissions: 0, pending_submissions: 0,
+        ad_campaigns: 0, smm_orders: 0, messages: 0, withdrawals: 0, deposits: 0,
+        pending_ads: 0, pending_kyc: 0, stories: 0, videos: 0, monetization: 0
+      },
+      settingsTotal: 0
+    });
   }
 });
 
@@ -11546,6 +11588,31 @@ async function ensureArticleSchema(): Promise<void> {
   }
   await articleSchemaPromise;
 }
+
+// Remove the old seeded demo articles so the blog only contains real written/submitted posts.
+const DUMMY_SEED_ARTICLE_SLUGS = [
+  'building-modern-web-applications-rwanda-digital-ecosystem',
+  'essential-seo-strategies-for-digital-platforms-2026'
+];
+let dummyArticlesCleanupPromise: Promise<void> | null = null;
+async function removeDummySeedArticles(): Promise<void> {
+  if (!dummyArticlesCleanupPromise) {
+    dummyArticlesCleanupPromise = (async () => {
+      try {
+        await ensureArticleSchema();
+        await query(
+          `DELETE FROM articles
+           WHERE slug = ANY($1::text[])
+             AND COALESCE(is_user_submission, false) = false
+             AND COALESCE(author_id, '') = ''`,
+          [DUMMY_SEED_ARTICLE_SLUGS]
+        ).catch(() => {});
+      } catch {}
+    })();
+  }
+  await dummyArticlesCleanupPromise;
+}
+removeDummySeedArticles().catch(() => {});
 
 function getStaffUserFromReq(req: any): any {
   const authHeader = String(req.headers?.authorization || '');
@@ -11736,6 +11803,7 @@ async function approveArticleAndReward(articleId: any): Promise<{ article: any; 
 app.get('/api/blog', async (req, res) => {
   try {
     await ensureArticleSchema();
+    await removeDummySeedArticles();
     const staff = getStaffUserFromReq(req);
     const category = String(req.query.category || '').trim();
     const search = String(req.query.search || '').trim();

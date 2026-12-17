@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { AdminLayout } from '../../components/admin/AdminLayout';
-import { fetchAnalyticsStats, fetchProjects, fetchArticles, getAuthToken } from '../../services/api';
+import { fetchAnalyticsStats, fetchProjects, fetchArticles, getAuthToken, fetchAdminBlogSubmissions, approveBlogSubmission } from '../../services/api';
+import { useAdminBadges } from '../../context/AdminBadgeContext';
 import type { Project, Article } from '../../types';
 import { AdminStationsPanel } from '../../components/admin/AdminStationsPanel';
 import { AdminUsersPanel } from '../../components/admin/AdminUsersPanel';
@@ -59,7 +60,8 @@ import {
   X,
   Award,
   DollarSign,
-  AlertTriangle
+  AlertTriangle,
+  RefreshCw
 } from 'lucide-react';
 
 interface AdminVideoRecord {
@@ -180,6 +182,7 @@ const INITIAL_PRODUCTS: AdminProduct[] = [
 
 export const AdminDashboardPage: React.FC = () => {
   const location = useLocation();
+  const { badges, markSeen, refresh: refreshAdminBadges } = useAdminBadges();
   const [analytics, setAnalytics] = useState<any>(null);
   const [adminOverview, setAdminOverview] = useState<any>(null);
   const [allApps, setAllApps] = useState<any>(null);
@@ -188,8 +191,14 @@ export const AdminDashboardPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
 
   // Active App Management Tab
-  const [activeAppTab, setActiveAppTab] = useState<'videos' | 'marketplace' | 'tv_radio' | 'kunda' | 'voxify' | 'games' | 'ads' | 'monetization' | 'stories' | 'users' | 'deposits' | 'withdrawals' | 'ledger_db' | 'benixpay'>('videos');
+  const [activeAppTab, setActiveAppTab] = useState<'videos' | 'marketplace' | 'tv_radio' | 'kunda' | 'voxify' | 'games' | 'ads' | 'monetization' | 'stories' | 'users' | 'deposits' | 'withdrawals' | 'ledger_db' | 'benixpay' | 'blog'>('videos');
   const [selectedAdminUserId, setSelectedAdminUserId] = useState<string | null>(null);
+
+  // Blog submissions management state
+  const [blogSubmissions, setBlogSubmissions] = useState<any[]>([]);
+  const [blogRewardSettings, setBlogRewardSettings] = useState({ rewardPerArticle: 50, shareReward: 5, cpmReward: 500, cpcReward: 5 });
+  const [blogSubmissionsLoading, setBlogSubmissionsLoading] = useState(false);
+  const [approvingBlogId, setApprovingBlogId] = useState<string | null>(null);
 
   // Monetization & Creators Control State
   const [monetizationSettings, setMonetizationSettings] = useState({ requiredWatchHours: 300, requiredSubscribers: 30 });
@@ -666,12 +675,50 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
+  // Admin Blog Submissions Handlers
+  const loadBlogSubmissions = async () => {
+    setBlogSubmissionsLoading(true);
+    try {
+      const data = await fetchAdminBlogSubmissions();
+      setBlogSubmissions(data.submissions || []);
+      if (data.settings) {
+        setBlogRewardSettings({
+          rewardPerArticle: Number(data.settings.rewardPerArticle ?? 50),
+          shareReward: Number(data.settings.shareReward ?? 5),
+          cpmReward: Number(data.settings.cpmReward ?? 500),
+          cpcReward: Number(data.settings.cpcReward ?? 5)
+        });
+      }
+    } catch {
+      // ignore
+    } finally {
+      setBlogSubmissionsLoading(false);
+    }
+  };
+
+  const handleApproveBlogSubmission = async (sub: any) => {
+    if (!window.confirm(`Approve and publish "${sub.title}" and credit the author reward?`)) return;
+    setApprovingBlogId(String(sub.id));
+    try {
+      const res = await approveBlogSubmission(sub.id);
+      setActionMessage(res?.message || 'Article approved and published.');
+      setTimeout(() => setActionMessage(''), 4000);
+      await loadBlogSubmissions();
+      await refreshAdminBadges();
+    } catch (err: any) {
+      alert(err.message || 'Failed to approve article.');
+    } finally {
+      setApprovingBlogId(null);
+    }
+  };
+
   // Lazy-load sub-panel data only when that tab is actually activated by the admin
   useEffect(() => {
     if (activeAppTab === 'ads') loadAdminAds();
     else if (activeAppTab === 'monetization') loadMonetizationData();
     else if (activeAppTab === 'videos') loadAdminVideos();
     else if (activeAppTab === 'stories') loadAdminStories();
+    else if (activeAppTab === 'blog') loadBlogSubmissions();
   }, [activeAppTab]);
 
   const loadAppsControl = async () => {
@@ -907,6 +954,15 @@ export const AdminDashboardPage: React.FC = () => {
     return true; }
   );
 
+  const renderAdminBadge = (count: number) => {
+    if (!count || count <= 0) return null;
+    return (
+      <span className="min-w-[17px] h-[17px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center shadow-lg animate-pulse">
+        {count > 99 ? '99+' : count}
+      </span>
+    );
+  };
+
   return (
     <AdminLayout>
       <div className="space-y-8 font-sans">
@@ -973,6 +1029,7 @@ export const AdminDashboardPage: React.FC = () => {
             {/* Card 1: Unified Accounts -> Links to /admin/users */}
             <Link
               to="/admin/users"
+              onClick={() => markSeen(['users']).catch(() => {})}
               className="rounded-3xl p-6 border border-slate-800 bg-[#131926] hover:bg-[#192234] hover:border-blue-500/50 transition-all shadow-xl flex items-center justify-between group cursor-pointer"
               title="Click to view and manage users, staff, and roles"
             >
@@ -982,11 +1039,16 @@ export const AdminDashboardPage: React.FC = () => {
                 </span>
                 <p className="text-3xl font-black text-white">{dbStats.total_users}</p>
                 <span className="text-[11px] text-emerald-400 font-semibold flex items-center gap-1">
-                  <CheckCircle2 className="w-3 h-3" /> Manage Staff & Users &rarr;
+                  <CheckCircle2 className="w-3 h-3" /> Manage Staff &amp; Users &rarr;
                 </span>
               </div>
-              <div className="w-12 h-12 rounded-2xl bg-blue-500/10 text-blue-400 border border-blue-500/20 flex items-center justify-center group-hover:scale-110 transition-transform">
+              <div className="relative w-12 h-12 rounded-2xl bg-blue-500/10 text-blue-400 border border-blue-500/20 flex items-center justify-center group-hover:scale-110 transition-transform">
                 <Users className="w-6 h-6" />
+                {badges.users > 0 && (
+                  <span className="absolute -top-2 -right-2 min-w-[19px] h-[19px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center shadow-lg animate-pulse">
+                    {badges.users > 99 ? '99+' : badges.users}
+                  </span>
+                )}
               </div>
             </Link>
 
@@ -1080,15 +1142,15 @@ export const AdminDashboardPage: React.FC = () => {
             {/* App Selection Tabs */}
             <div className="flex flex-wrap items-center gap-1.5 bg-[#0B0E14] p-1.5 rounded-2xl border border-slate-800">
               <button
-                onClick={() => setActiveAppTab('users')}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
-                  activeAppTab === 'users'
-                    ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
-                    : 'text-slate-400 hover:text-white'
+                onClick={() => { setActiveAppTab('users'); markSeen(['users']).catch(() => {}); }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${activeAppTab === 'users'
+                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
+                  : 'text-slate-400 hover:text-white'
                 }`}
               >
                 <Users className="w-3.5 h-3.5" />
-                <span>Users & Wallets</span>
+                <span>Users &amp; Wallets</span>
+                {renderAdminBadge(badges.users)}
               </button>
 
               <button
@@ -1101,6 +1163,7 @@ export const AdminDashboardPage: React.FC = () => {
               >
                 <Wallet className="w-3.5 h-3.5" />
                 <span>Deposits</span>
+                {renderAdminBadge(badges.deposits)}
               </button>
 
               <Link
@@ -1121,9 +1184,10 @@ export const AdminDashboardPage: React.FC = () => {
               >
                 <ArrowUpRight className="w-3.5 h-3.5" />
                 <span>Withdrawals</span>
+                {renderAdminBadge(badges.withdrawals)}
               </button>
               <button
-                onClick={() => setActiveAppTab('videos')}
+                onClick={() => { setActiveAppTab('videos'); markSeen(['videos']).catch(() => {}); }}
                 className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
                   activeAppTab === 'videos'
                     ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/30'
@@ -1132,6 +1196,7 @@ export const AdminDashboardPage: React.FC = () => {
               >
                 <Film className="w-3.5 h-3.5" />
                 <span>Videos ({videosList.length})</span>
+                {renderAdminBadge(badges.videos)}
               </button>
 
               <button
@@ -1162,6 +1227,7 @@ export const AdminDashboardPage: React.FC = () => {
                 onClick={() => {
                   setActiveAppTab('ads');
                   loadAdminAds();
+                  markSeen(['ad_campaigns']).catch(() => {});
                 }}
                 className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
                   activeAppTab === 'ads'
@@ -1170,13 +1236,15 @@ export const AdminDashboardPage: React.FC = () => {
                 }`}
               >
                 <Megaphone className="w-3.5 h-3.5" />
-                <span>Ads & Campaigns ({adminAds.length})</span>
+                <span>Ads &amp; Campaigns ({adminAds.length})</span>
+                {renderAdminBadge(badges.ad_campaigns)}
               </button>
 
               <button
                 onClick={() => {
                   setActiveAppTab('monetization');
                   loadMonetizationData();
+                  markSeen(['monetization']).catch(() => {});
                 }}
                 className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
                   activeAppTab === 'monetization'
@@ -1185,13 +1253,15 @@ export const AdminDashboardPage: React.FC = () => {
                 }`}
               >
                 <Award className="w-3.5 h-3.5" />
-                <span>Monetization & Creators ({creatorsList.length})</span>
+                <span>Monetization &amp; Creators ({creatorsList.length})</span>
+                {renderAdminBadge(badges.monetization)}
               </button>
 
               <button
                 onClick={() => {
                   setActiveAppTab('stories');
                   loadAdminStories();
+                  markSeen(['stories']).catch(() => {});
                 }}
                 className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
                   activeAppTab === 'stories'
@@ -1201,6 +1271,24 @@ export const AdminDashboardPage: React.FC = () => {
               >
                 <Play className="w-3.5 h-3.5" />
                 <span>Stories ({adminStories.length})</span>
+                {renderAdminBadge(badges.stories)}
+              </button>
+
+              <button
+                onClick={() => {
+                  setActiveAppTab('blog');
+                  loadBlogSubmissions();
+                  markSeen(['blog_submissions']).catch(() => {});
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+                  activeAppTab === 'blog'
+                    ? 'bg-sky-600 text-white shadow-lg shadow-sky-600/30 font-bold'
+                    : 'text-sky-400 hover:text-white'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Blog Submissions ({blogSubmissions.filter((s) => String(s.status).toLowerCase() === 'pending_review').length})</span>
+                {renderAdminBadge(badges.blog_submissions)}
               </button>
 
               <button
@@ -1216,7 +1304,7 @@ export const AdminDashboardPage: React.FC = () => {
               </button>
 
               <button
-                onClick={() => setActiveAppTab('benixpay')}
+                onClick={() => { setActiveAppTab('benixpay'); markSeen(['benixpay']).catch(() => {}); }}
                 className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
                   activeAppTab === 'benixpay'
                     ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-lg shadow-blue-600/30 font-black'
@@ -1225,6 +1313,7 @@ export const AdminDashboardPage: React.FC = () => {
               >
                 <CreditCard className="w-3.5 h-3.5" />
                 <span>Benix Pay</span>
+                {renderAdminBadge(badges.benixpay)}
               </button>
             </div>
           </div>
@@ -1918,6 +2007,145 @@ export const AdminDashboardPage: React.FC = () => {
           {activeAppTab === 'ledger_db' && (
             <div className="space-y-6 animate-fade-in">
               <AdminLedgerSchemaPanel />
+            </div>
+          )}
+
+          {/* TAB 10.5: BLOG ARTICLE SUBMISSIONS & REWARDS */}
+          {activeAppTab === 'blog' && (
+            <div className="space-y-6 animate-fade-in">
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                <div>
+                  <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+                    <FileText className="w-5 h-5 text-sky-400" /> Blog Article Submissions Management
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Review user-submitted articles, edit and approve them, and credit wallet rewards.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Link
+                    to="/admin/settings?tab=submissions"
+                    className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 border border-slate-700"
+                  >
+                    <Settings className="w-3.5 h-3.5" /> Reward Settings
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={loadBlogSubmissions}
+                    className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-2 border border-slate-700"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${blogSubmissionsLoading ? 'animate-spin' : ''}`} /> Refresh
+                  </button>
+                </div>
+              </div>
+
+              {actionMessage && (
+                <div className="p-3 rounded-2xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4" /> {actionMessage}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="p-4 rounded-2xl bg-[#0B0E14] border border-slate-800">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">Approval Reward</span>
+                  <p className="text-xl font-black text-emerald-400 mt-1">{blogRewardSettings.rewardPerArticle} RWF</p>
+                </div>
+                <div className="p-4 rounded-2xl bg-[#0B0E14] border border-slate-800">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">Share Reward</span>
+                  <p className="text-xl font-black text-amber-400 mt-1">{blogRewardSettings.shareReward} RWF</p>
+                </div>
+                <div className="p-4 rounded-2xl bg-[#0B0E14] border border-slate-800">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-sky-400">Article CPM</span>
+                  <p className="text-xl font-black text-sky-400 mt-1">{blogRewardSettings.cpmReward} RWF</p>
+                </div>
+                <div className="p-4 rounded-2xl bg-[#0B0E14] border border-slate-800">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-purple-400">Article CPC</span>
+                  <p className="text-xl font-black text-purple-400 mt-1">{blogRewardSettings.cpcReward} RWF</p>
+                </div>
+              </div>
+
+              {blogSubmissionsLoading ? (
+                <div className="py-12 text-center text-xs text-slate-400 font-semibold">Loading blog submissions...</div>
+              ) : blogSubmissions.length === 0 ? (
+                <div className="py-12 rounded-2xl border border-dashed border-slate-700 text-center text-xs text-slate-400">
+                  No blog articles have been submitted yet.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {blogSubmissions.map((sub) => {
+                    const st = String(sub.status || '').toLowerCase();
+                    const isPending = st === 'pending_review';
+                    return (
+                      <div key={sub.id} className="rounded-2xl border border-slate-800 bg-[#0B0E14] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <img
+                            src={sub.featured_image_url || 'https://i.postimg.cc/85zP6mK2/benix-tv-cover.jpg'}
+                            alt={sub.title}
+                            className="w-16 h-16 rounded-xl object-cover border border-slate-700 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className={`text-[10px] px-2 py-0.5 rounded-full font-black uppercase border ${
+                                st === 'published'
+                                  ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                  : st === 'rejected'
+                                  ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                                  : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                              }`}>
+                                {st === 'pending_review' ? 'Pending Review' : st === 'published' ? 'Published & Approved' : st || 'Pending'}
+                              </span>
+                              {sub.reward_paid ? (
+                                <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+                                  Reward Paid: {Number(sub.reward_amount || 0)} RWF
+                                </span>
+                              ) : (
+                                <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-slate-800 text-slate-300 border border-slate-700">
+                                  Reward: {blogRewardSettings.rewardPerArticle} RWF
+                                </span>
+                              )}
+                            </div>
+                            <h5 className="text-sm font-extrabold text-white mt-1 truncate">{sub.title}</h5>
+                            <p className="text-[11px] text-slate-400 mt-0.5">
+                              By {sub.author_name || 'User'} • {sub.category || 'News'} • {new Date(sub.created_at || sub.submitted_at || Date.now()).toLocaleDateString()}
+                            </p>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              Views: {Number(sub.views_count || 0)} • Impressions: {Number(sub.ad_impressions || 0)} • Clicks: {Number(sub.ad_clicks || 0)} • Ad earnings: {Number(sub.ad_earnings || 0).toFixed(2)} RWF
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <Link
+                            to={`/admin/blog/edit/${sub.id}`}
+                            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-blue-600 text-slate-200 hover:text-white text-[11px] font-bold flex items-center gap-1.5 border border-slate-700"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" /> Edit Article
+                          </Link>
+                          {isPending && (
+                            <button
+                              type="button"
+                              disabled={approvingBlogId === String(sub.id)}
+                              onClick={() => handleApproveBlogSubmission(sub)}
+                              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black flex items-center gap-1.5 shadow-md disabled:opacity-60"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {approvingBlogId === String(sub.id) ? 'Approving...' : 'Approve & Pay'}
+                            </button>
+                          )}
+                          {st === 'published' && (
+                            <Link
+                              to={`/blog/${sub.slug}`}
+                              target="_blank"
+                              className="px-3.5 py-2 rounded-xl bg-sky-600/20 text-sky-400 hover:bg-sky-600 hover:text-white text-[11px] font-bold flex items-center gap-1.5 border border-sky-500/30"
+                            >
+                              <Eye className="w-3.5 h-3.5" /> View
+                            </Link>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 

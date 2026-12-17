@@ -6,8 +6,7 @@ import {
   INITIAL_COMPANY_DATA,
   INITIAL_SOCIAL_LINKS,
   INITIAL_PROJECTS,
-  INITIAL_CATEGORIES,
-  INITIAL_BLOG_ARTICLES
+  INITIAL_CATEGORIES
 } from './seed-data';
 
 export async function initDb() {
@@ -250,32 +249,7 @@ export async function initDb() {
       console.log('✓ Initial Blog & Project Categories Seeded.');
     }
 
-    // 7. Check & Seed Initial Blog Articles
-    const existingArticles = await query('SELECT id FROM articles LIMIT 1');
-    if (existingArticles.rowCount === 0) {
-      for (const article of INITIAL_BLOG_ARTICLES) {
-        await query(
-          `INSERT INTO articles 
-            (title, slug, summary, content, featured_image_url, category, tags, author_name, status, seo_title, seo_description, seo_keywords)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-          [
-            article.title,
-            article.slug,
-            article.summary,
-            article.content,
-            article.featured_image_url,
-            article.category,
-            article.tags,
-            article.author_name,
-            article.status,
-            article.seo_title,
-            article.seo_description,
-            article.seo_keywords
-          ]
-        );
-      }
-      console.log('✓ Initial Blog Articles Seeded.');
-    }
+    // 7. Blog articles are no longer seeded with demo posts — only real written/submitted articles are stored.
 
     // 8. Check & Seed Initial Analytics Baseline Events
     const existingAnalytics = await query('SELECT id FROM analytics_events LIMIT 1');

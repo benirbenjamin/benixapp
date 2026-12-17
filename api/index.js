@@ -159405,13 +159405,16 @@ async function getAdminSeenSince(adminId, featureKey) {
 app.get("/api/admin/badges", authenticateToken, requireAdminRole, async (req, res) => {
   try {
     const adminId = String(req.user.id);
-    const [usersSince, benixpaySince, blogSince, adsSince, smmSince, msgSince] = await Promise.all([
+    const [usersSince, benixpaySince, blogSince, adsSince, smmSince, msgSince, storiesSince, videosSince, monetizationSince] = await Promise.all([
       getAdminSeenSince(adminId, "users"),
       getAdminSeenSince(adminId, "benixpay"),
       getAdminSeenSince(adminId, "blog_submissions"),
       getAdminSeenSince(adminId, "ad_campaigns"),
       getAdminSeenSince(adminId, "smm_orders"),
-      getAdminSeenSince(adminId, "messages")
+      getAdminSeenSince(adminId, "messages"),
+      getAdminSeenSince(adminId, "stories"),
+      getAdminSeenSince(adminId, "videos"),
+      getAdminSeenSince(adminId, "monetization")
     ]);
     const count = async (sql2, params) => {
       try {
@@ -159421,7 +159424,23 @@ app.get("/api/admin/badges", authenticateToken, requireAdminRole, async (req, re
         return 0;
       }
     };
-    const [users, benixpay, blogSubmissions, pendingSubmissions, adCampaigns, smmOrders, messages, withdrawals] = await Promise.all([
+    const [
+      users,
+      benixpay,
+      blogSubmissions,
+      pendingSubmissions,
+      adCampaigns,
+      smmOrders,
+      messages,
+      withdrawals,
+      pendingManualDeposits,
+      pendingFlutterwaveDeposits,
+      pendingAds,
+      pendingKyc,
+      stories,
+      videos,
+      monetization
+    ] = await Promise.all([
       count(`SELECT COUNT(*)::int as count FROM core_users WHERE COALESCE(role,'user') NOT IN ('admin','superadmin') AND created_at > $1`, [usersSince]),
       count(`SELECT COUNT(*)::int as count FROM benixpay_merchants WHERE created_at > $1`, [benixpaySince]),
       count(`SELECT COUNT(*)::int as count FROM articles WHERE (is_user_submission = true OR status = 'pending_review') AND created_at > $1`, [blogSince]),
@@ -159429,18 +159448,32 @@ app.get("/api/admin/badges", authenticateToken, requireAdminRole, async (req, re
       count(`SELECT COUNT(*)::int as count FROM core_custom_ads WHERE LOWER(COALESCE(status,'')) = 'pending' AND created_at > $1`, [adsSince]),
       count(`SELECT COUNT(*)::int as count FROM smm_orders WHERE LOWER(COALESCE(status,'')) = 'pending' AND created_at > $1`, [smmSince]),
       count(`SELECT COUNT(*)::int as count FROM contact_messages WHERE COALESCE(is_read, false) = false AND created_at > $1`, [msgSince]),
-      count(`SELECT COUNT(*)::int as count FROM core_withdrawals WHERE LOWER(COALESCE(status,'')) = 'pending'`, [])
+      count(`SELECT COUNT(*)::int as count FROM core_withdrawals WHERE LOWER(COALESCE(status,'')) = 'pending'`, []),
+      count(`SELECT COUNT(*)::int as count FROM wallet_manual_deposits WHERE LOWER(COALESCE(status,'')) = 'pending'`, []),
+      count(`SELECT COUNT(*)::int as count FROM pending_flutterwave_deposits WHERE LOWER(COALESCE(status,'')) = 'pending'`, []),
+      count(`SELECT COUNT(*)::int as count FROM core_custom_ads WHERE LOWER(COALESCE(status,'')) = 'pending'`, []),
+      count(`SELECT COUNT(*)::int as count FROM benixpay_merchants WHERE LOWER(COALESCE(kyc_status,'')) = 'pending'`, []),
+      count(`SELECT COUNT(*)::int as count FROM core_stories WHERE created_at > $1`, [storiesSince]),
+      count(`SELECT COUNT(*)::int as count FROM user_videos WHERE created_at > $1`, [videosSince]),
+      count(`SELECT COUNT(*)::int as count FROM core_users WHERE COALESCE(role,'user') NOT IN ('admin','superadmin') AND created_at > $1`, [monetizationSince])
     ]);
+    const deposits = pendingManualDeposits + pendingFlutterwaveDeposits;
     const badges = {
       users,
-      benixpay,
-      platform: users + benixpay,
+      benixpay: benixpay + pendingKyc,
+      platform: users + benixpay + deposits + pendingKyc,
       blog_submissions: blogSubmissions,
       pending_submissions: pendingSubmissions,
-      ad_campaigns: adCampaigns,
+      ad_campaigns: adCampaigns + pendingAds,
       smm_orders: smmOrders,
       messages,
-      withdrawals
+      withdrawals,
+      deposits,
+      pending_ads: pendingAds,
+      pending_kyc: pendingKyc,
+      stories,
+      videos,
+      monetization
     };
     return res.json({
       success: true,
@@ -159448,7 +159481,27 @@ app.get("/api/admin/badges", authenticateToken, requireAdminRole, async (req, re
       settingsTotal: badges.platform + badges.blog_submissions + badges.ad_campaigns + badges.smm_orders + badges.messages
     });
   } catch (err) {
-    return res.json({ success: true, badges: { users: 0, benixpay: 0, platform: 0, blog_submissions: 0, pending_submissions: 0, ad_campaigns: 0, smm_orders: 0, messages: 0, withdrawals: 0 }, settingsTotal: 0 });
+    return res.json({
+      success: true,
+      badges: {
+        users: 0,
+        benixpay: 0,
+        platform: 0,
+        blog_submissions: 0,
+        pending_submissions: 0,
+        ad_campaigns: 0,
+        smm_orders: 0,
+        messages: 0,
+        withdrawals: 0,
+        deposits: 0,
+        pending_ads: 0,
+        pending_kyc: 0,
+        stories: 0,
+        videos: 0,
+        monetization: 0
+      },
+      settingsTotal: 0
+    });
   }
 });
 app.post("/api/admin/badges/seen", authenticateToken, requireAdminRole, async (req, res) => {
@@ -159538,6 +159591,32 @@ async function ensureArticleSchema() {
   }
   await articleSchemaPromise;
 }
+var DUMMY_SEED_ARTICLE_SLUGS = [
+  "building-modern-web-applications-rwanda-digital-ecosystem",
+  "essential-seo-strategies-for-digital-platforms-2026"
+];
+var dummyArticlesCleanupPromise = null;
+async function removeDummySeedArticles() {
+  if (!dummyArticlesCleanupPromise) {
+    dummyArticlesCleanupPromise = (async () => {
+      try {
+        await ensureArticleSchema();
+        await query(
+          `DELETE FROM articles
+           WHERE slug = ANY($1::text[])
+             AND COALESCE(is_user_submission, false) = false
+             AND COALESCE(author_id, '') = ''`,
+          [DUMMY_SEED_ARTICLE_SLUGS]
+        ).catch(() => {
+        });
+      } catch {
+      }
+    })();
+  }
+  await dummyArticlesCleanupPromise;
+}
+removeDummySeedArticles().catch(() => {
+});
 function getStaffUserFromReq(req) {
   const authHeader = String(req.headers?.authorization || "");
   if (!authHeader.startsWith("Bearer ")) return null;
@@ -159691,6 +159770,7 @@ async function approveArticleAndReward(articleId) {
 app.get("/api/blog", async (req, res) => {
   try {
     await ensureArticleSchema();
+    await removeDummySeedArticles();
     const staff = getStaffUserFromReq(req);
     const category = String(req.query.category || "").trim();
     const search = String(req.query.search || "").trim();

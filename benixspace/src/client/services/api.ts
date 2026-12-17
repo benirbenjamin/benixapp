@@ -92,21 +92,7 @@ const INITIAL_PROJECTS: Project[] = [
   }
 ];
 
-const INITIAL_ARTICLES: Article[] = [
-  {
-    id: 1,
-    title: 'Building Modern Web Applications for Rwanda’s Digital Ecosystem',
-    slug: 'building-modern-web-applications-rwanda-digital-ecosystem',
-    summary: 'An insight into how NebeluRw Co. Ltd designs scalable digital platforms and custom software solutions.',
-    content: `<h2>The Rise of Rwanda's Digital Transformation</h2><p>Rwanda has rapidly emerged as a vibrant technology hub. At <strong>NebeluRw Co. Ltd</strong>, led by Benir Benjamin, our mission is to build robust, scalable digital platforms.</p>`,
-    featured_image_url: 'https://i.postimg.cc/Hnj1LYRT/online-banks.png',
-    category: 'Technology',
-    tags: JSON.stringify(['Software Development', 'NebeluRw']),
-    author_name: 'Benir Benjamin',
-    status: 'published',
-    published_at: new Date().toISOString()
-  }
-];
+const INITIAL_ARTICLES: Article[] = [];
 
 const INITIAL_USERS: User[] = [
   { id: 1, email: 'benirabok@gmail.com', name: 'Benir Benjamin', role: 'admin' }
@@ -242,7 +228,7 @@ export async function fetchArticles(params?: { category?: string; search?: strin
 
   const token = getAuthToken();
   const remote = await tryRemoteFetch<{ articles: Article[] }>(`/api/blog?${query.toString()}`, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
-  if (remote?.articles && Array.isArray(remote.articles) && (remote.articles.length > 0 || Boolean(params?.status))) {
+  if (remote?.articles && Array.isArray(remote.articles)) {
     setLocalData('benix_articles', remote.articles);
     return remote.articles;
   }
@@ -265,7 +251,7 @@ export async function fetchArticleBySlug(slug: string): Promise<Article> {
   const localList = getLocalData<Article[]>('benix_articles', INITIAL_ARTICLES);
   const found = localList.find((a) => a.slug === slug || String(a.id) === slug);
   if (found) return found;
-  return localList[0] || INITIAL_ARTICLES[0];
+  throw new Error('Article not found.');
 }
 
 export async function fetchCompanySettings(): Promise<{ company: CompanySettings; social: SocialLink[] }> {

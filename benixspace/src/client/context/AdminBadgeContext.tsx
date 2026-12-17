@@ -11,6 +11,12 @@ export interface AdminBadges {
   smm_orders: number;
   messages: number;
   withdrawals: number;
+  deposits: number;
+  pending_ads: number;
+  pending_kyc: number;
+  stories: number;
+  videos: number;
+  monetization: number;
 }
 
 const EMPTY_BADGES: AdminBadges = {
@@ -22,7 +28,13 @@ const EMPTY_BADGES: AdminBadges = {
   ad_campaigns: 0,
   smm_orders: 0,
   messages: 0,
-  withdrawals: 0
+  withdrawals: 0,
+  deposits: 0,
+  pending_ads: 0,
+  pending_kyc: 0,
+  stories: 0,
+  videos: 0,
+  monetization: 0
 };
 
 interface AdminBadgeContextType {
