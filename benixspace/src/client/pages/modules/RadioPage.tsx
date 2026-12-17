@@ -106,6 +106,11 @@ export const RadioPage: React.FC = () => {
   };
 
   const handlePlayStation = (station: Station) => {
+    setActiveStation(station);
+    try {
+      const slug = station.slug || String(station.id);
+      window.history.replaceState({}, '', `/radio?station=${encodeURIComponent(slug)}`);
+    } catch {}
     if (!user) {
       playStation(station);
     } else if (!hasAppProfile('radio')) {
@@ -161,8 +166,10 @@ export const RadioPage: React.FC = () => {
   return (
     <div className="bg-[#0B0E14] text-slate-100 min-h-screen pb-28 font-sans selection:bg-purple-600 selection:text-white">
       <SeoHead
-        title="Live Radio Stations & Audio Streams — BenixSpace"
-        description="Listen to 24/7 live Rwandan radio stations. Stream Kiss FM, Radio Rwanda, Flash FM, Radio 10, Royal FM, KT Radio, and Radio Maria online in pristine quality."
+        title={activeStation?.name ? `${activeStation.name} Live Radio — BenixSpace` : "Live Radio Stations & Audio Streams — BenixSpace"}
+        description={activeStation?.description || "Listen to 24/7 live Rwandan radio stations. Stream Kiss FM, Radio Rwanda, Flash FM, Radio 10, Royal FM, KT Radio, and Radio Maria online in pristine quality."}
+        ogImage={activeStation?.logo_url || stations[0]?.logo_url || undefined}
+        canonicalUrl={activeStation?.slug ? `https://benix.space/radio?station=${encodeURIComponent(activeStation.slug)}` : undefined}
       />
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
@@ -382,13 +389,13 @@ export const RadioPage: React.FC = () => {
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-              {filteredStations.map((station) => {
+              {filteredStations.map((station, idx) => {
                 const isFav = favoriteSlugs.includes(station.slug);
                 const isCurrent = activeStation?.slug === station.slug;
 
                 return (
+                  <React.Fragment key={station.id || station.slug}>
                   <div
-                    key={station.id || station.slug}
                     onClick={() => handlePlayStation(station)}
                     className={`group rounded-3xl p-5 border transition-all duration-300 flex flex-col justify-between cursor-pointer ${
                       isCurrent
@@ -453,6 +460,17 @@ export const RadioPage: React.FC = () => {
                       </button>
                     </div>
                   </div>
+                  {idx % 8 === 4 && (
+                    <SmartAdSlot
+                      variant="card"
+                      format="rectangle"
+                      minHeight={180}
+                      maxHeight={340}
+                      label="Sponsored"
+                      rotateSeconds={20}
+                    />
+                  )}
+                  </React.Fragment>
                 );
               })}
             </div>

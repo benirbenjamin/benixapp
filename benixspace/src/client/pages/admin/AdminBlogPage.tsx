@@ -12,6 +12,7 @@ import {
   postArticleComment
 } from '../../services/api';
 import { Article, ArticleComment } from '../../types';
+import { calculateSeoScore } from '../../seo/seo-score';
 import {
   Plus, Edit, Trash2, Eye, CheckCircle2, AlertTriangle, MessageSquare, ShieldCheck, EyeOff, Ban, CornerDownRight, FileText
 } from 'lucide-react';
@@ -182,6 +183,7 @@ export const AdminBlogPage: React.FC = () => {
                     <th className="p-4">Article Title</th>
                     <th className="p-4">Category</th>
                     <th className="p-4">Author</th>
+                    <th className="p-4">SEO Score</th>
                     <th className="p-4">Status</th>
                     <th className="p-4 text-right">Actions</th>
                   </tr>
@@ -189,11 +191,11 @@ export const AdminBlogPage: React.FC = () => {
                 <tbody className="divide-y divide-slate-800/80 text-sm">
                   {loading ? (
                     <tr>
-                      <td colSpan={5} className="p-8 text-center text-slate-400 font-medium">Loading articles...</td>
+                      <td colSpan={6} className="p-8 text-center text-slate-400 font-medium">Loading articles...</td>
                     </tr>
                   ) : articles.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="p-8 text-center text-slate-400 font-medium">No articles published yet. Click "Create New Article".</td>
+                      <td colSpan={6} className="p-8 text-center text-slate-400 font-medium">No articles published yet. Click "Create New Article".</td>
                     </tr>
                   ) : (
                     articles.map((art) => (
@@ -209,6 +211,35 @@ export const AdminBlogPage: React.FC = () => {
                         </td>
                         <td className="p-4 text-slate-300 text-xs font-semibold">{art.category}</td>
                         <td className="p-4 text-slate-300 text-xs font-semibold">{art.author_name}</td>
+                        <td className="p-4">
+                          {(() => {
+                            const parsedTags = typeof art.tags === 'string'
+                              ? (() => { try { return JSON.parse(art.tags || '[]').join(', '); } catch { return art.tags; } })()
+                              : Array.isArray(art.tags) ? art.tags.join(', ') : '';
+                            const seo = calculateSeoScore(
+                              art.seo_title || art.title || '',
+                              art.seo_description || art.summary || '',
+                              art.content || '',
+                              art.seo_keywords || parsedTags,
+                              art.slug || '',
+                              art.featured_image_url || ''
+                            );
+                            const label = seo.score >= 80 ? 'High chance to rank' : seo.score >= 60 ? 'Good — improve' : 'Needs work';
+                            const cls = seo.score >= 80
+                              ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                              : seo.score >= 60
+                              ? 'bg-amber-500/20 text-amber-400 border-amber-500/30'
+                              : 'bg-rose-500/20 text-rose-400 border-rose-500/30';
+                            return (
+                              <div className="space-y-1">
+                                <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-black border ${cls}`}>
+                                  {seo.score}/100
+                                </span>
+                                <span className="block text-[10px] text-slate-400">{label}</span>
+                              </div>
+                            );
+                          })()}
+                        </td>
                         <td className="p-4">
                           {art.status === 'published' ? (
                             <span className="text-xs px-3 py-1 rounded-full font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">

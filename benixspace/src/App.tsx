@@ -17,6 +17,7 @@ import { ActionNotificationProvider } from './client/context/ActionNotificationC
 import { GlobalRadioPlayer } from './client/components/player/GlobalRadioPlayer';
 import { FloatingPipTV } from './client/components/player/FloatingPipTV';
 import { RadioAdModal } from './client/components/ads/RadioAdModal';
+import { SmartAdSlot } from './client/components/ads/SmartAdSlot';
 import { GlobalAdScheduler } from './client/components/ads/GlobalAdScheduler';
 import { CoffeeProvider } from './client/context/CoffeeContext';
 import { FloatingCoffeeButton } from './client/components/coffee/FloatingCoffeeButton';
@@ -25,6 +26,7 @@ import { PwaInstallBanner } from './client/components/pwa/PwaInstallBanner';
 import { getAuthToken } from './client/services/api';
 import { RouteAnalyticsTracker } from './client/analytics/tracker';
 import { ScrollToTop } from './client/components/common/ScrollToTop';
+import { syncBrandingFromServer, applyPlatformFavicon, getStoredBranding } from './client/utils/branding';
 
 // Dynamic code-splitting helper for named and default exports
 function lazyNamed(
@@ -142,6 +144,17 @@ const ProtectedAdminRoute: React.FC<{ children: React.ReactNode }> = ({ children
   return <>{children}</>;
 };
 
+const BrandingSync: React.FC = () => {
+  React.useEffect(() => {
+    applyPlatformFavicon(getStoredBranding().favicon_url);
+    syncBrandingFromServer();
+    const onUpdated = () => applyPlatformFavicon(getStoredBranding().favicon_url);
+    window.addEventListener('benix:branding-updated', onUpdated);
+    return () => window.removeEventListener('benix:branding-updated', onUpdated);
+  }, []);
+  return null;
+};
+
 const GlobalPlayerLayer: React.FC = () => {
   const { showRadioAd, pendingRadioStation, closeRadioAdAndPlay, cancelRadioAd } = usePlayer();
   return (
@@ -177,6 +190,7 @@ export const App: React.FC = () => {
                       <SidebarProvider>
                         <Router>
                           <ScrollToTop />
+                          <BrandingSync />
                           <RouteAnalyticsTracker />
                           <Suspense fallback={<PageLoader />}>
                             <Routes>
@@ -304,6 +318,9 @@ export const App: React.FC = () => {
                                       <YouTubeSidebar />
                                       <div className="flex-1 min-w-0 flex flex-col">
                                         <main className="flex-1">
+                                          <div className="w-full max-w-5xl mx-auto px-3 sm:px-6 pt-4">
+                                            <SmartAdSlot format="horizontal" minHeight={70} maxHeight={150} label="Sponsored" rotateSeconds={22} />
+                                          </div>
                                           <Suspense fallback={<PageLoader />}>
                                             <Routes>
                                               <Route path="/" element={<HomePage />} />
@@ -357,6 +374,9 @@ export const App: React.FC = () => {
                                               <Route path="*" element={<NotFoundPage />} />
                                             </Routes>
                                           </Suspense>
+                                          <div className="w-full max-w-5xl mx-auto px-3 sm:px-6 py-5">
+                                            <SmartAdSlot format="horizontal" minHeight={80} maxHeight={180} label="Sponsored" rotateSeconds={22} />
+                                          </div>
                                         </main>
                                         <Footer />
                                       </div>

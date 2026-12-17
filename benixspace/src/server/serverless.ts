@@ -21,7 +21,18 @@ export default function handler(req: any, res: any) {
           }
         }
         const qs = queryParams.toString();
-        req.url = '/api/' + subPath + (qs ? '?' + qs : '');
+        if (subPath.startsWith('og/')) {
+          // Social crawler rewrite: expose the original page path to the
+          // OpenGraph middleware instead of the /api prefix.
+          const ogPath = subPath.slice(3).replace(/^\/+/, '');
+          req.headers = req.headers || {};
+          req.headers['x-benix-og'] = '1';
+          req.url = '/' + ogPath + (qs ? '?' + qs : '');
+        } else if (subPath === 'sitemap.xml' || subPath === 'robots.txt') {
+          req.url = '/' + subPath + (qs ? '?' + qs : '');
+        } else {
+          req.url = '/api/' + subPath + (qs ? '?' + qs : '');
+        }
       } else {
         const matched =
           req.headers['x-matched-path'] ||

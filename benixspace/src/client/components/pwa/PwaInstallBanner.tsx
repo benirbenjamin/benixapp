@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { usePwa } from '../../context/PwaContext';
+import { getStoredBranding } from '../../utils/branding';
 import { Download, X, Smartphone, Sparkles, CheckCircle2 } from 'lucide-react';
 
 export const PwaInstallBanner: React.FC = () => {
@@ -92,9 +93,9 @@ export const PwaInstallBanner: React.FC = () => {
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-2xl bg-[#1A2233] border border-slate-700/80 p-1.5 flex items-center justify-center shrink-0 shadow-md">
               <img
-                src="/logo.png"
+                src={getStoredBranding().logo_url}
                 alt="BenixSpace Logo"
-                className="w-full h-full object-contain rounded-xl"
+                className="w-full h-full object-contain rounded-lg"
               />
             </div>
             <div>

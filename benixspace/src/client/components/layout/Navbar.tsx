@@ -51,7 +51,25 @@ export const Navbar: React.FC = () => {
   const [wizardAppKey, setWizardAppKey] = useState<string | null>(null);
   const [wizardInitialTab, setWizardInitialTab] = useState<'register' | 'login'>('register');
   const [isAvatarMenuOpen, setIsAvatarMenuOpen] = useState(false);
+  const [brandLogo, setBrandLogo] = useState<string>(() => {
+    try {
+      return localStorage.getItem('benix_platform_logo') || '/logo.png';
+    } catch {
+      return '/logo.png';
+    }
+  });
   const avatarMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const syncLogo = () => {
+      try {
+        setBrandLogo(localStorage.getItem('benix_platform_logo') || '/logo.png');
+      } catch {}
+    };
+    syncLogo();
+    window.addEventListener('benix:branding-updated', syncLogo);
+    return () => window.removeEventListener('benix:branding-updated', syncLogo);
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -130,7 +148,7 @@ export const Navbar: React.FC = () => {
 
               <Link to="/" className="flex items-center shrink-0 group">
                 <img
-                  src="/logo.png"
+                  src={brandLogo}
                   alt="BenixSpace"
                   className="h-10 sm:h-12 md:h-13 w-auto max-w-[200px] sm:max-w-[240px] object-contain transition-transform group-hover:scale-105"
                 />
@@ -479,7 +497,7 @@ export const Navbar: React.FC = () => {
             <div className="space-y-6">
               <div className="flex items-center justify-between border-b border-slate-800 pb-4">
                 <Link to="/" onClick={() => setIsDrawerOpen(false)} className="flex items-center">
-                  <img src="/logo.png" alt="BenixSpace" className="h-7 w-auto object-contain" />
+                  <img src={brandLogo} alt="BenixSpace" className="h-7 w-auto object-contain" />
                 </Link>
                 <button
                   onClick={() => setIsDrawerOpen(false)}

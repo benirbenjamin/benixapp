@@ -37,6 +37,23 @@ import { useCurrency, CurrencyToggle } from '../../context/CurrencyContext';
 import { SmartAdSlot } from '../ads/SmartAdSlot';
 
 export const YouTubeSidebar: React.FC = () => {
+  const [brandLogo, setBrandLogo] = useState<string>(() => {
+    try {
+      return localStorage.getItem('benix_platform_logo') || '/logo.png';
+    } catch {
+      return '/logo.png';
+    }
+  });
+
+  useEffect(() => {
+    const syncLogo = () => {
+      try {
+        setBrandLogo(localStorage.getItem('benix_platform_logo') || '/logo.png');
+      } catch {}
+    };
+    window.addEventListener('benix:branding-updated', syncLogo);
+    return () => window.removeEventListener('benix:branding-updated', syncLogo);
+  }, []);
   const { isExpanded, isMobileOpen, isMoreExpanded, closeMobile, toggleMore, toggleExpanded } = useSidebar();
   const { user, wallet, hasAppProfile } = useAuth();
   const { formatAmount } = useCurrency();
@@ -256,7 +273,7 @@ export const YouTubeSidebar: React.FC = () => {
       {isDrawer && (
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
           <Link to="/" onClick={closeMobile} className="flex items-center">
-            <img src="/logo.png" alt="BenixSpace" className="h-7 w-auto object-contain" />
+            <img src={brandLogo} alt="BenixSpace" className="h-7 w-auto object-contain" />
           </Link>
           <button
             onClick={closeMobile}

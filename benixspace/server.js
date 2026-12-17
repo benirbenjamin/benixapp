@@ -149800,7 +149800,7 @@ app.use((req, res, next) => {
   if (matched && matched.startsWith("/api") && (req.url.includes("[...route]") || req.url === "/api" || req.url === "/api/")) {
     req.url = matched;
   }
-  if (process.env.VERCEL && !req.url.startsWith("/api") && !req.url.startsWith("/robots.txt") && !req.url.startsWith("/sitemap.xml")) {
+  if (process.env.VERCEL && !req.url.startsWith("/api") && !req.url.startsWith("/robots.txt") && !req.url.startsWith("/sitemap.xml") && !req.headers["x-benix-og"]) {
     req.url = "/api" + (req.url.startsWith("/") ? req.url : "/" + req.url);
   }
   if (typeof req.body === "string" && req.body.trim().startsWith("{")) {
@@ -153113,31 +153113,75 @@ var streamLocalChunkedMedia = (req, res) => {
 app.get("/uploads/:filename", streamLocalChunkedMedia);
 app.get("/api/uploads/:filename", streamLocalChunkedMedia);
 app.get("/api/media/local/:filename", streamLocalChunkedMedia);
+var articleMediaTablePromise = null;
+async function ensureArticleMediaTable() {
+  if (!articleMediaTablePromise) {
+    articleMediaTablePromise = (async () => {
+      await query(`CREATE TABLE IF NOT EXISTS article_media (
+        id VARCHAR(80) PRIMARY KEY,
+        mime VARCHAR(120) NOT NULL,
+        data TEXT NOT NULL,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      )`);
+    })().catch(() => {
+      articleMediaTablePromise = null;
+    });
+  }
+  await articleMediaTablePromise;
+}
 app.post("/api/upload/article-media", authenticateToken, async (req, res) => {
   try {
     const { imageBase64, filename = "article_media" } = req.body;
     if (!imageBase64) return res.status(400).json({ error: "Image base64 data is required." });
-    const matches = String(imageBase64).match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
+    const raw = String(imageBase64).trim();
+    if (/^https?:\/\//i.test(raw)) {
+      return res.json({ success: true, url: raw });
+    }
+    const matches = raw.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
     if (!matches || matches.length !== 3) {
-      return res.json({ success: true, url: imageBase64 });
+      return res.json({ success: true, url: raw });
     }
     const mime = matches[1].toLowerCase();
-    const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
+    const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : mime.includes("gif") ? "gif" : "jpg";
     const buffer = Buffer.from(matches[2], "base64");
-    const cleanName = `article_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
-    const uploadsDir = path4.join(process.cwd(), "public", "uploads");
-    if (!fs6.existsSync(uploadsDir)) {
-      fs6.mkdirSync(uploadsDir, { recursive: true });
+    const cleanBase = String(filename || "article_media").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 60);
+    const cleanName = `article_${Date.now()}_${Math.random().toString(36).substring(2, 8)}_${cleanBase}.${ext}`;
+    try {
+      const uploaded = await StorageService.uploadFile(cleanName, mime, buffer, "articles");
+      if (uploaded.provider === "cloudflare_r2") {
+        return res.json({ success: true, url: uploaded.fileUrl, filename: uploaded.fileId, provider: uploaded.provider });
+      }
+    } catch {
     }
-    fs6.writeFileSync(path4.join(uploadsDir, cleanName), buffer);
-    const mediaUrl = `/uploads/${cleanName}`;
-    return res.json({
-      success: true,
-      url: mediaUrl,
-      filename: cleanName
-    });
+    try {
+      await ensureArticleMediaTable();
+      const mediaId = "art_" + crypto22.randomUUID().replace(/-/g, "");
+      await query("INSERT INTO article_media (id, mime, data) VALUES ($1, $2, $3)", [mediaId, mime, matches[2]]);
+      return res.json({
+        success: true,
+        url: `/api/media/article/${mediaId}`,
+        filename: cleanName,
+        provider: "database"
+      });
+    } catch {
+    }
+    return res.json({ success: true, url: raw });
   } catch (err) {
-    return res.json({ success: true, url: req.body?.imageBase64 });
+    return res.json({ success: true, url: req.body?.imageBase64 || "" });
+  }
+});
+app.get("/api/media/article/:id", async (req, res) => {
+  try {
+    await ensureArticleMediaTable();
+    const result = await query("SELECT mime, data FROM article_media WHERE id = $1 LIMIT 1", [String(req.params.id)]);
+    if (!result.rowCount) return res.status(404).send("Not found");
+    const { mime, data } = result.rows[0];
+    const buffer = Buffer.from(String(data), "base64");
+    res.setHeader("Content-Type", mime || "image/jpeg");
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    return res.send(buffer);
+  } catch {
+    return res.status(404).send("Not found");
   }
 });
 var userVideosList = [];
@@ -159136,21 +159180,275 @@ app.get("/api/projects", async (req, res) => {
     return res.json({ projects: [] });
   }
 });
+var ARTICLE_SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS articles (
+    id SERIAL PRIMARY KEY,
+    title VARCHAR(255) NOT NULL,
+    slug VARCHAR(255) UNIQUE NOT NULL,
+    summary TEXT,
+    content TEXT NOT NULL,
+    featured_image_url TEXT,
+    category VARCHAR(100) DEFAULT 'Technology',
+    tags TEXT,
+    author_name VARCHAR(100) DEFAULT 'Benir Benjamin',
+    status VARCHAR(50) DEFAULT 'published',
+    seo_title VARCHAR(255),
+    seo_description TEXT,
+    seo_keywords TEXT,
+    canonical_url TEXT,
+    og_image_url TEXT,
+    published_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+  )`,
+  "ALTER TABLE articles ADD COLUMN IF NOT EXISTS seo_title VARCHAR(255)",
+  "ALTER TABLE articles ADD COLUMN IF NOT EXISTS seo_description TEXT",
+  "ALTER TABLE articles ADD COLUMN IF NOT EXISTS seo_keywords TEXT",
+  "ALTER TABLE articles ADD COLUMN IF NOT EXISTS canonical_url TEXT",
+  "ALTER TABLE articles ADD COLUMN IF NOT EXISTS og_image_url TEXT",
+  "ALTER TABLE articles ADD COLUMN IF NOT EXISTS views_count INT DEFAULT 0",
+  "ALTER TABLE articles ADD COLUMN IF NOT EXISTS comments_count INT DEFAULT 0",
+  "ALTER TABLE articles ADD COLUMN IF NOT EXISTS published_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP",
+  "ALTER TABLE articles ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP",
+  "ALTER TABLE articles ALTER COLUMN featured_image_url TYPE TEXT",
+  "ALTER TABLE articles ALTER COLUMN og_image_url TYPE TEXT",
+  "ALTER TABLE articles ALTER COLUMN canonical_url TYPE TEXT"
+];
+var articleSchemaPromise = null;
+async function ensureArticleSchema() {
+  if (!articleSchemaPromise) {
+    articleSchemaPromise = (async () => {
+      for (const stmt of ARTICLE_SCHEMA_STATEMENTS) {
+        await query(stmt).catch(() => {
+        });
+      }
+    })().catch(() => {
+      articleSchemaPromise = null;
+    });
+  }
+  await articleSchemaPromise;
+}
+function getStaffUserFromReq(req) {
+  const authHeader = String(req.headers?.authorization || "");
+  if (!authHeader.startsWith("Bearer ")) return null;
+  const decoded = verifyToken(authHeader.slice(7));
+  if (!decoded) return null;
+  const role = String(decoded.role || "").toLowerCase();
+  return ["superadmin", "admin", "manager", "editor"].includes(role) ? decoded : null;
+}
+function slugifyArticle(value) {
+  return String(value || "").toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-").replace(/-+/g, "-").slice(0, 120) || `article-${Date.now()}`;
+}
+function normalizeArticleTags(tags) {
+  if (Array.isArray(tags)) return JSON.stringify(tags);
+  if (typeof tags === "string") {
+    const trimmed = tags.trim();
+    if (!trimmed) return "[]";
+    if (trimmed.startsWith("[")) return trimmed;
+    return JSON.stringify(trimmed.split(",").map((t) => t.trim()).filter(Boolean));
+  }
+  return "[]";
+}
+async function ensureUniqueArticleSlug(baseSlug, excludeId) {
+  const base2 = slugifyArticle(baseSlug);
+  let candidate = base2;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const existing = await query(
+      `SELECT id FROM articles WHERE slug = $1 ${excludeId ? "AND id <> $2" : ""} LIMIT 1`,
+      excludeId ? [candidate, excludeId] : [candidate]
+    ).catch(() => ({ rowCount: 0, rows: [] }));
+    if (!existing.rowCount) return candidate;
+    candidate = `${base2}-${Math.random().toString(36).slice(2, 6)}`;
+  }
+  return `${base2}-${Date.now()}`;
+}
 app.get("/api/blog", async (req, res) => {
   try {
-    const result = await query("SELECT * FROM articles WHERE status = $1 ORDER BY published_at DESC", ["published"]);
+    await ensureArticleSchema();
+    const staff = getStaffUserFromReq(req);
+    const category = String(req.query.category || "").trim();
+    const search = String(req.query.search || "").trim();
+    const statusReq = String(req.query.status || "").trim().toLowerCase();
+    const params = [];
+    const clauses = [];
+    if (statusReq === "all" && staff) {
+    } else if (statusReq && staff && ["published", "draft", "pending_review", "rejected"].includes(statusReq)) {
+      params.push(statusReq);
+      clauses.push(`status = $${params.length}`);
+    } else {
+      clauses.push(`status = 'published'`);
+    }
+    if (category && category.toLowerCase() !== "all") {
+      params.push(category);
+      clauses.push(`category = $${params.length}`);
+    }
+    if (search) {
+      params.push(`%${search}%`);
+      clauses.push(`(title ILIKE $${params.length} OR COALESCE(summary, '') ILIKE $${params.length} OR COALESCE(content, '') ILIKE $${params.length})`);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const result = await query(
+      `SELECT * FROM articles ${where} ORDER BY COALESCE(published_at, created_at) DESC, id DESC LIMIT 200`,
+      params
+    );
     return res.json({ articles: result.rows });
   } catch (err) {
+    console.error("GET /api/blog error:", err?.message);
     return res.json({ articles: [] });
   }
 });
 app.get("/api/blog/:slug", async (req, res) => {
   try {
-    const result = await query("SELECT * FROM articles WHERE slug = $1", [req.params.slug]);
+    await ensureArticleSchema();
+    const result = await query(
+      "SELECT * FROM articles WHERE slug = $1 OR id::text = $1 LIMIT 1",
+      [req.params.slug]
+    );
     if (result.rowCount === 0) return res.status(404).json({ error: "Article not found." });
-    return res.json({ article: result.rows[0] });
+    const article = result.rows[0];
+    if (String(article.status || "").toLowerCase() !== "published" && !getStaffUserFromReq(req)) {
+      return res.status(404).json({ error: "Article not found." });
+    }
+    return res.json({ article });
   } catch (err) {
     return res.status(500).json({ error: err.message });
+  }
+});
+app.post("/api/blog", authenticateToken, requireStaffRole, async (req, res) => {
+  try {
+    await ensureArticleSchema();
+    const b6 = req.body || {};
+    const title = String(b6.title || "").trim();
+    const content = String(b6.content || "").trim();
+    if (!title || !content) {
+      return res.status(400).json({ error: "Title and content are required." });
+    }
+    const slug = await ensureUniqueArticleSlug(String(b6.slug || slugifyArticle(title)));
+    const status = String(b6.status || "published").trim() || "published";
+    const featured = String(b6.featured_image_url || b6.featuredImageUrl || "").trim();
+    const ogImage = String(b6.og_image_url || b6.ogImageUrl || featured || "").trim();
+    const result = await query(
+      `INSERT INTO articles
+        (title, slug, summary, content, featured_image_url, category, tags, author_name, status,
+         seo_title, seo_description, seo_keywords, canonical_url, og_image_url, published_at, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
+         CASE WHEN $9 = 'published' THEN CURRENT_TIMESTAMP ELSE NULL END, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+       RETURNING *`,
+      [
+        title,
+        slug,
+        String(b6.summary || "").trim(),
+        content,
+        featured,
+        String(b6.category || "Technology").trim() || "Technology",
+        normalizeArticleTags(b6.tags),
+        String(b6.author_name || req.user?.name || "Benir Benjamin").trim() || "Benir Benjamin",
+        status,
+        String(b6.seo_title || title).trim(),
+        String(b6.seo_description || b6.summary || "").trim(),
+        String(b6.seo_keywords || "").trim(),
+        String(b6.canonical_url || "").trim(),
+        ogImage
+      ]
+    );
+    return res.status(201).json({ success: true, article: result.rows[0] });
+  } catch (err) {
+    console.error("POST /api/blog error:", err?.message);
+    return res.status(500).json({ error: err.message || "Failed to create article." });
+  }
+});
+app.put("/api/blog/:id", authenticateToken, requireStaffRole, async (req, res) => {
+  try {
+    await ensureArticleSchema();
+    const id = String(req.params.id);
+    const existingRes = await query("SELECT * FROM articles WHERE id::text = $1 OR slug = $1 LIMIT 1", [id]);
+    if (existingRes.rowCount === 0) return res.status(404).json({ error: "Article not found." });
+    const existing = existingRes.rows[0];
+    const b6 = req.body || {};
+    const pick = (keys, fallback2) => {
+      for (const k5 of keys) if (b6[k5] !== void 0) return b6[k5];
+      return fallback2;
+    };
+    const title = String(pick(["title"], existing.title) || "").trim();
+    const content = String(pick(["content"], existing.content) || "").trim();
+    if (!title || !content) return res.status(400).json({ error: "Title and content are required." });
+    const requestedSlug = String(pick(["slug"], existing.slug) || existing.slug || slugifyArticle(title)).trim();
+    const slug = requestedSlug === existing.slug ? existing.slug : await ensureUniqueArticleSlug(requestedSlug, existing.id);
+    const featured = String(pick(["featured_image_url", "featuredImageUrl"], existing.featured_image_url || "") || "").trim();
+    const ogImage = String(pick(["og_image_url", "ogImageUrl"], existing.og_image_url || featured) || "").trim() || featured;
+    const status = String(pick(["status"], existing.status || "published") || "published").trim();
+    const result = await query(
+      `UPDATE articles SET
+         title = $1, slug = $2, summary = $3, content = $4, featured_image_url = $5,
+         category = $6, tags = $7, author_name = $8, status = $9,
+         seo_title = $10, seo_description = $11, seo_keywords = $12,
+         canonical_url = $13, og_image_url = $14,
+         published_at = CASE WHEN $9 = 'published' AND published_at IS NULL THEN CURRENT_TIMESTAMP ELSE published_at END,
+         updated_at = CURRENT_TIMESTAMP
+       WHERE id = $15 RETURNING *`,
+      [
+        title,
+        slug,
+        String(pick(["summary"], existing.summary || "") || "").trim(),
+        content,
+        featured,
+        String(pick(["category"], existing.category || "Technology") || "Technology").trim(),
+        normalizeArticleTags(pick(["tags"], existing.tags)),
+        String(pick(["author_name"], existing.author_name || "Benir Benjamin") || "Benir Benjamin").trim(),
+        status,
+        String(pick(["seo_title"], existing.seo_title || title) || title).trim(),
+        String(pick(["seo_description"], existing.seo_description || existing.summary || "") || "").trim(),
+        String(pick(["seo_keywords"], existing.seo_keywords || "") || "").trim(),
+        String(pick(["canonical_url"], existing.canonical_url || "") || "").trim(),
+        ogImage,
+        existing.id
+      ]
+    );
+    return res.json({ success: true, article: result.rows[0] });
+  } catch (err) {
+    console.error("PUT /api/blog error:", err?.message);
+    return res.status(500).json({ error: err.message || "Failed to update article." });
+  }
+});
+app.patch("/api/blog/:id/status", authenticateToken, requireStaffRole, async (req, res) => {
+  try {
+    await ensureArticleSchema();
+    const { status } = req.body || {};
+    if (!status) return res.status(400).json({ error: "Status is required." });
+    const result = await query(
+      `UPDATE articles SET status = $1,
+         published_at = CASE WHEN $1 = 'published' AND published_at IS NULL THEN CURRENT_TIMESTAMP ELSE published_at END,
+         updated_at = CURRENT_TIMESTAMP
+       WHERE id::text = $2 OR slug = $2 RETURNING *`,
+      [String(status), String(req.params.id)]
+    );
+    if (result.rowCount === 0) return res.status(404).json({ error: "Article not found." });
+    return res.json({ success: true, article: result.rows[0] });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+app.delete("/api/blog/:id", authenticateToken, requireStaffRole, async (req, res) => {
+  try {
+    await ensureArticleSchema();
+    const id = String(req.params.id);
+    await query("DELETE FROM articles WHERE id::text = $1 OR slug = $1", [id]);
+    return res.json({ success: true, message: "Article deleted successfully." });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+app.post("/api/blog/:slug/view", async (req, res) => {
+  try {
+    await ensureArticleSchema();
+    await query(
+      `UPDATE articles SET views_count = COALESCE(views_count, 0) + 1 WHERE slug = $1 OR id::text = $1`,
+      [String(req.params.slug)]
+    ).catch(() => {
+    });
+    return res.json({ success: true });
+  } catch {
+    return res.json({ success: true });
   }
 });
 app.get("/api/settings", async (req, res) => {
@@ -159343,6 +159641,20 @@ app.get("/sitemap.xml", async (req, res) => {
       xml += `  <url><loc>${baseUrl}${p4}</loc><changefreq>daily</changefreq><priority>0.8</priority></url>
 `;
     });
+    try {
+      await ensureArticleSchema();
+      const artRes = await query(
+        "SELECT slug, COALESCE(updated_at, published_at, created_at) as lastmod FROM articles WHERE status = 'published' ORDER BY COALESCE(published_at, created_at) DESC LIMIT 500"
+      );
+      for (const row of artRes.rows || []) {
+        if (!row.slug) continue;
+        const lastmod = row.lastmod ? new Date(row.lastmod).toISOString() : (/* @__PURE__ */ new Date()).toISOString();
+        const safeSlug = encodeURIComponent(String(row.slug));
+        xml += `  <url><loc>${baseUrl}/blog/${safeSlug}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>0.9</priority></url>
+`;
+      }
+    } catch {
+    }
     xml += `</urlset>`;
     res.header("Content-Type", "application/xml");
     return res.send(xml);
@@ -160690,27 +161002,148 @@ app.get("/sitemap.xml", async (req, res) => {
     return res.status(500).send("Error generating sitemap");
   }
 });
+function absoluteAssetUrl(url2, fallback2 = "https://benix.space/og-main.png") {
+  const raw = String(url2 || "").trim();
+  if (!raw || raw.startsWith("data:")) return fallback2;
+  if (/^https?:\/\//i.test(raw)) return raw;
+  return `https://benix.space${raw.startsWith("/") ? "" : "/"}${raw}`;
+}
+function metaEsc(value) {
+  return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function stripHtmlText(value) {
+  return String(value || "").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+async function getPlatformBrandingForMeta() {
+  let branding = {};
+  try {
+    const row = await query("SELECT value FROM core_system_settings WHERE key = 'platform_all_apps' LIMIT 1");
+    const raw = row.rows?.[0]?.value;
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    branding = parsed?.branding || {};
+  } catch {
+  }
+  let companyName = "";
+  try {
+    const cRes = await query("SELECT company_name FROM company_settings LIMIT 1");
+    companyName = cRes.rows?.[0]?.company_name || "";
+  } catch {
+  }
+  const name2 = String(branding.platform_name || companyName || "BenixSpace").trim() || "BenixSpace";
+  const logoUrl = absoluteAssetUrl(branding.logo_url, "https://benix.space/logo.png");
+  const faviconUrl = absoluteAssetUrl(branding.favicon_url, "https://benix.space/favicon.png");
+  const heroUrl = absoluteAssetUrl(branding.hero_banner_url, "https://benix.space/og-main.png");
+  return {
+    name: name2,
+    tagline: String(branding.tagline || "All in One. For Everyone."),
+    logoUrl,
+    faviconUrl,
+    heroUrl,
+    ogDefaultUrl: absoluteAssetUrl("https://benix.space/og-main.png", heroUrl)
+  };
+}
 app.use(async (req, res, next) => {
   const ua = (req.headers["user-agent"] || "").toLowerCase();
-  const isBot = /whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|yandex/i.test(ua);
+  const isBot = /whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|yandex|applebot|pinterest|embedly/i.test(ua);
   if (!isBot || req.method !== "GET" || req.path.startsWith("/api") || req.path.startsWith("/uploads") || req.path.includes(".")) {
     return next();
   }
   try {
-    let title = "BenixSpace \u2014 Live TV, Radio, Games, Benix Pay, Cloud Hosting & More";
-    let description = "BenixSpace by NebeluRw Co. Ltd: Live Rwandan TV, 24/7 Radio FM, RollDice Games, Benix Pay payment gateway, Benix Cloud hosting, video sharing, and a central Mobile Money wallet.";
-    let imageUrl = "https://benix.space/og-main.png";
+    const brand = await getPlatformBrandingForMeta();
+    const siteName = brand.name;
+    let title = `${siteName} \u2014 Live TV, Radio, Games, Benix Pay, Cloud Hosting & More`;
+    let description = `${siteName} by NebeluRw Co. Ltd: Live Rwandan TV, 24/7 Radio FM, RollDice Games, Benix Pay payment gateway, Benix Cloud hosting, video sharing, and a central Mobile Money wallet.`;
+    let imageUrl = brand.heroUrl || brand.ogDefaultUrl;
     let ogType = "website";
     let videoUrl = "";
     let jsonLd = null;
-    const canonicalUrl = `https://benix.space${req.path}`;
-    const keywords = "BenixSpace, Benix Space, Benix TV, Benix Radio, Radio FM Rwanda, RollDice, RollDice Arena, Benix Pay, BenixPay, Benix Cloud, BenixCloud, buy views, YouTube views, SMM, social media marketing, MTN MoMo, Airtel Money, mobile money Rwanda, cloud hosting, web hosting, video streaming, shorts, creator videos, central wallet, share and earn, video boost, advertising, sponsored ads, digital marketing, Rwanda, Kigali, live TV Rwanda, RTV, Kiss FM";
-    if (req.path.startsWith("/videos/") || req.path.startsWith("/video/") || req.path.startsWith("/watch/") || req.path.startsWith("/shorts/")) {
+    const canonicalQuery = req.originalUrl.includes("?") ? req.originalUrl.slice(req.originalUrl.indexOf("?")) : "";
+    const canonicalUrl = `https://benix.space${req.path}${canonicalQuery}`;
+    const keywords = `${siteName}, live TV Rwanda, radio FM Rwanda, RollDice, Benix Pay, Benix Cloud, video streaming, shorts, creator videos, central wallet, share and earn, advertising, sponsored ads, digital marketing, Rwanda, Kigali, RTV, Kiss FM`;
+    if (req.path === "/blog" || req.path.startsWith("/blog/")) {
+      const pathSlug = req.path.startsWith("/blog/") ? decodeURIComponent(req.path.split("/")[2] || "") : "";
+      if (pathSlug) {
+        const aRes = await query(
+          "SELECT * FROM articles WHERE slug = $1 OR id::text = $1 LIMIT 1",
+          [pathSlug]
+        ).catch(() => ({ rows: [] }));
+        const article = aRes.rows?.[0];
+        if (article) {
+          ogType = "article";
+          const articleTitle = article.seo_title || article.title || "Article";
+          title = `${articleTitle} \u2014 ${siteName} Blog`;
+          description = article.seo_description || article.summary || stripHtmlText(article.content).slice(0, 160) || `Read ${articleTitle} on ${siteName}.`;
+          imageUrl = absoluteAssetUrl(article.og_image_url || article.featured_image_url, imageUrl);
+          jsonLd = {
+            "@context": "https://schema.org",
+            "@type": "Article",
+            headline: article.title,
+            description,
+            image: [imageUrl],
+            datePublished: article.published_at || article.created_at || (/* @__PURE__ */ new Date()).toISOString(),
+            dateModified: article.updated_at || article.published_at || article.created_at || (/* @__PURE__ */ new Date()).toISOString(),
+            author: { "@type": "Person", name: article.author_name || "Benir Benjamin" },
+            publisher: {
+              "@type": "Organization",
+              name: siteName,
+              logo: { "@type": "ImageObject", url: brand.logoUrl }
+            },
+            mainEntityOfPage: canonicalUrl
+          };
+        }
+      } else {
+        const latestRes = await query(
+          "SELECT * FROM articles WHERE status = 'published' ORDER BY COALESCE(published_at, created_at) DESC LIMIT 1"
+        ).catch(() => ({ rows: [] }));
+        const latest = latestRes.rows?.[0];
+        title = `Blog, News & Insights \u2014 ${siteName}`;
+        description = `${siteName} official blog: software engineering, digital marketing, streaming technology and Rwanda tech news.`;
+        if (latest?.featured_image_url) imageUrl = absoluteAssetUrl(latest.featured_image_url, imageUrl);
+      }
+    } else if (req.path === "/tv" || req.path.startsWith("/tv")) {
+      const stationSlug = String(req.query.station || req.path.split("/")[2] || "").trim();
+      let station = null;
+      if (stationSlug) {
+        const sRes = await query(
+          "SELECT * FROM stations WHERE station_type = 'TV' AND (LOWER(slug) = LOWER($1) OR LOWER(name) LIKE LOWER($2) OR id::text = $1) LIMIT 1",
+          [stationSlug, `%${stationSlug}%`]
+        ).catch(() => ({ rows: [] }));
+        station = sRes.rows?.[0] || null;
+      }
+      if (!station) {
+        const sRes = await query(
+          "SELECT * FROM stations WHERE station_type = 'TV' AND is_active = true AND COALESCE(logo_url, '') <> '' AND logo_url <> '/logo.png' ORDER BY is_featured DESC, display_order ASC LIMIT 1"
+        ).catch(() => ({ rows: [] }));
+        station = sRes.rows?.[0] || null;
+      }
+      title = station?.name ? `${station.name} Live TV Stream \u2014 ${siteName}` : `Live TV & Radio Broadcasts \u2014 ${siteName}`;
+      description = station?.description || "Stream official live Rwandan television stations including RTV, KC2, and live radio stations in high definition.";
+      if (station?.logo_url) imageUrl = absoluteAssetUrl(station.logo_url, imageUrl);
+    } else if (req.path === "/radio" || req.path.startsWith("/radio")) {
+      const stationSlug = String(req.query.station || req.path.split("/")[2] || "").trim();
+      let station = null;
+      if (stationSlug) {
+        const sRes = await query(
+          "SELECT * FROM stations WHERE station_type = 'RADIO' AND (LOWER(slug) = LOWER($1) OR LOWER(name) LIKE LOWER($2) OR id::text = $1) LIMIT 1",
+          [stationSlug, `%${stationSlug}%`]
+        ).catch(() => ({ rows: [] }));
+        station = sRes.rows?.[0] || null;
+      }
+      if (!station) {
+        const sRes = await query(
+          "SELECT * FROM stations WHERE station_type = 'RADIO' AND is_active = true AND COALESCE(logo_url, '') <> '' AND logo_url <> '/logo.png' ORDER BY is_featured DESC, display_order ASC LIMIT 1"
+        ).catch(() => ({ rows: [] }));
+        station = sRes.rows?.[0] || null;
+      }
+      title = station?.name ? `${station.name} Live Radio \u2014 ${siteName}` : `Live Radio Stations & Audio Streams \u2014 ${siteName}`;
+      description = station?.description || "Listen to 24/7 live Rwandan radio stations. Stream Kiss FM, Radio Rwanda, Flash FM and more online.";
+      if (station?.logo_url) imageUrl = absoluteAssetUrl(station.logo_url, imageUrl);
+    } else if (req.path.startsWith("/videos/") || req.path.startsWith("/video/") || req.path.startsWith("/watch/") || req.path.startsWith("/shorts/")) {
       const vidId = req.path.split("/")[2];
       ogType = "video.other";
       let foundVid = null;
       try {
-        const vidRes = await query("SELECT * FROM user_videos WHERE id = $1", [vidId]);
+        const vidRes = await query("SELECT * FROM user_videos WHERE id::text = $1 OR slug = $1 LIMIT 1", [vidId]);
         if (vidRes.rows && vidRes.rows.length > 0) {
           foundVid = vidRes.rows[0];
         }
@@ -160720,9 +161153,11 @@ app.use(async (req, res, next) => {
         foundVid = SAMPLE_VIDEOS.find((v2) => v2.id === vidId || v2.slug === vidId);
       }
       if (foundVid) {
-        title = `${foundVid.title} \u2014 Watch on BenixSpace`;
-        description = foundVid.description || `Watch ${foundVid.title} by ${foundVid.creator || foundVid.author_name || "BenixSpace"} in HD.`;
-        imageUrl = foundVid.thumbnail_url || foundVid.thumbnail || foundVid.thumbnailUrl || "https://benix.space/og-main.png";
+        title = `${foundVid.title} \u2014 Watch on ${siteName}`;
+        description = foundVid.description || `Watch ${foundVid.title} by ${foundVid.creator || foundVid.author_name || siteName} in HD.`;
+        const rawThumb = foundVid.thumbnail_url || foundVid.thumbnail || foundVid.thumbnailUrl;
+        const ytFallback = /^[A-Za-z0-9_-]{11}$/.test(String(foundVid.id || "")) ? `https://i.ytimg.com/vi/${foundVid.id}/hqdefault.jpg` : brand.logoUrl;
+        imageUrl = absoluteAssetUrl(rawThumb, ytFallback);
         videoUrl = foundVid.media_url || foundVid.video_url || (foundVid.id && !foundVid.id.includes("-") ? `https://www.youtube.com/embed/${foundVid.id}` : "");
         jsonLd = {
           "@context": "https://schema.org",
@@ -160827,9 +161262,9 @@ app.use(async (req, res, next) => {
           const adRes = await query("SELECT * FROM core_custom_ads WHERE id = $1", [adId]);
           if (adRes.rows && adRes.rows.length > 0) {
             const ad = adRes.rows[0];
-            title = `${ad.title} \u2014 Sponsored on BenixSpace`;
-            description = ad.description ? ad.description.slice(0, 160) : `Explore ${ad.title} on BenixSpace.`;
-            if (ad.media_url) imageUrl = ad.media_url;
+            title = `${ad.title} \u2014 Sponsored on ${siteName}`;
+            description = ad.description ? String(ad.description).slice(0, 160) : `Explore ${ad.title} on ${siteName}.`;
+            if (ad.media_url) imageUrl = absoluteAssetUrl(ad.media_url, imageUrl);
             jsonLd = {
               "@context": "https://schema.org",
               "@type": "WebPage",
@@ -160846,7 +161281,7 @@ app.use(async (req, res, next) => {
       jsonLd = {
         "@context": "https://schema.org",
         "@type": "WebSite",
-        "name": "BenixSpace",
+        "name": siteName,
         "url": "https://benix.space",
         "description": description,
         "potentialAction": {
@@ -160856,51 +161291,65 @@ app.use(async (req, res, next) => {
         }
       };
     }
+    const safeTitle = metaEsc(title);
+    const safeDescription = metaEsc(description);
+    const safeImage = metaEsc(imageUrl);
+    const safeCanonical = metaEsc(canonicalUrl);
+    const safeKeywords = metaEsc(keywords);
+    const safeSiteName = metaEsc(siteName);
+    const safeFavicon = metaEsc(brand.faviconUrl);
+    const safeLogo = metaEsc(brand.logoUrl);
+    const safeVideoUrl = metaEsc(videoUrl);
     const videoMetaTags = videoUrl ? `
-  <meta property="og:video" content="${videoUrl}" />
-  <meta property="og:video:secure_url" content="${videoUrl}" />
+  <meta property="og:video" content="${safeVideoUrl}" />
+  <meta property="og:video:secure_url" content="${safeVideoUrl}" />
   <meta property="og:video:type" content="video/mp4" />
   <meta property="og:video:width" content="1280" />
   <meta property="og:video:height" content="720" />
-  <meta name="twitter:player" content="${canonicalUrl}" />
+  <meta name="twitter:player" content="${safeCanonical}" />
   <meta name="twitter:player:width" content="1280" />
   <meta name="twitter:player:height" content="720" />` : "";
     const html = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>${title}</title>
-  <meta name="description" content="${description}" />
-  <meta name="keywords" content="${keywords}" />
-  <link rel="canonical" href="${canonicalUrl}" />
+  <title>${safeTitle}</title>
+  <meta name="description" content="${safeDescription}" />
+  <meta name="keywords" content="${safeKeywords}" />
+  <link rel="canonical" href="${safeCanonical}" />
+  <link rel="icon" type="image/png" href="${safeFavicon}" />
+  <link rel="apple-touch-icon" href="${safeFavicon}" />
 
   <!-- OpenGraph Metadata -->
   <meta property="og:type" content="${ogType}" />
-  <meta property="og:site_name" content="BenixSpace" />
-  <meta property="og:title" content="${title}" />
-  <meta property="og:description" content="${description}" />
-  <meta property="og:image" content="${imageUrl}" />
-  <meta property="og:image:secure_url" content="${imageUrl}" />
+  <meta property="og:site_name" content="${safeSiteName}" />
+  <meta property="og:title" content="${safeTitle}" />
+  <meta property="og:description" content="${safeDescription}" />
+  <meta property="og:image" content="${safeImage}" />
+  <meta property="og:image:secure_url" content="${safeImage}" />
+  <meta property="og:image:alt" content="${safeTitle}" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:url" content="${canonicalUrl}" />${videoMetaTags}
+  <meta property="og:url" content="${safeCanonical}" />${videoMetaTags}
 
   <!-- Twitter Card Metadata -->
   <meta name="twitter:card" content="${videoUrl ? "player" : "summary_large_image"}" />
   <meta name="twitter:site" content="@BenixSpace" />
-  <meta name="twitter:title" content="${title}" />
-  <meta name="twitter:description" content="${description}" />
-  <meta name="twitter:image" content="${imageUrl}" />
+  <meta name="twitter:title" content="${safeTitle}" />
+  <meta name="twitter:description" content="${safeDescription}" />
+  <meta name="twitter:image" content="${safeImage}" />
+  <meta name="twitter:image:alt" content="${safeTitle}" />
+  <meta name="application-name" content="${safeSiteName}" />
 
   <!-- Schema.org JSON-LD for Google Crawler -->
   <script type="application/ld+json">
-    ${JSON.stringify(jsonLd)}
+    ${JSON.stringify(jsonLd).replace(/</g, "\\u003c")}
   </script>
 </head>
 <body style="background:#090d14;color:#f8fafc;font-family:sans-serif;padding:2rem;">
-  <h1>${title}</h1>
-  <p>${description}</p>
-  <img src="${imageUrl}" alt="${title}" style="max-width:100%;border-radius:12px;" />
+  <h1>${safeTitle}</h1>
+  <p>${safeDescription}</p>
+  <img src="${safeImage}" alt="${safeTitle}" style="max-width:100%;border-radius:12px;" />
 </body>
 </html>`;
     return res.status(200).send(html);

@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { AdminLayout } from '../../components/admin/AdminLayout';
 import { fetchCompanySettings, updateCompanySettings, getAuthToken } from '../../services/api';
+import { applyBrandingToDocument, getStoredBranding } from '../../utils/branding';
 import {
   Settings, Save, Zap, CheckSquare, Search, CheckCircle2, AlertCircle, Building2, User, Mail, Phone,
   MapPin, ShieldCheck, Tv, Radio, Heart, Music, ShoppingBag, Dices, Calculator,
@@ -476,10 +477,8 @@ export const AdminSettingsPage: React.FC = () => {
 
   useEffect(() => {
     // Load local storage custom logo & settings
-    const savedLogo = localStorage.getItem('benix_platform_logo');
-    if (savedLogo) {
-      setBranding((b) => ({ ...b, logo_url: savedLogo }));
-    }
+    const storedBranding = getStoredBranding();
+    setBranding((b) => ({ ...b, ...storedBranding }));
     const savedSettings = localStorage.getItem('benix_platform_settings');
     if (savedSettings) {
       try {
@@ -653,9 +652,10 @@ export const AdminSettingsPage: React.FC = () => {
     const reader = new FileReader();
     reader.onload = (event) => {
       const dataUri = event.target?.result as string;
-      setBranding((prev) => ({ ...prev, [targetKey]: dataUri }));
-      if (targetKey === 'logo_url') {
-        localStorage.setItem('benix_platform_logo', dataUri);
+      const nextBranding = { ...branding, [targetKey]: dataUri };
+      setBranding(nextBranding);
+      if (targetKey === 'logo_url' || targetKey === 'favicon_url') {
+        applyBrandingToDocument(nextBranding);
       }
     };
     reader.readAsDataURL(file);
@@ -694,9 +694,9 @@ export const AdminSettingsPage: React.FC = () => {
       // 1. Save in local storage for fast client sync
       const completeConfig = { branding, contacts, adsense, drive, modules, emailConfig };
       localStorage.setItem('benix_platform_settings', JSON.stringify(completeConfig));
-      if (branding.logo_url) {
-        localStorage.setItem('benix_platform_logo', branding.logo_url);
-      }
+      localStorage.setItem('benix_platform_logo', branding.logo_url || '/logo.png');
+      localStorage.setItem('benix_platform_favicon', branding.favicon_url || '/favicon.png');
+      applyBrandingToDocument(branding);
 
       // 2. Persist All-Apps and Unified Platform Settings to Neon Database via API
       const token = getAuthToken();
@@ -930,6 +930,51 @@ export const AdminSettingsPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setBranding({ ...branding, logo_url: '/logo.png' })}
+                      className="px-3 py-2 rounded-xl bg-slate-800 text-slate-400 hover:text-white text-xs font-bold"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Favicon Upload Row */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center p-5 rounded-2xl bg-[#1A2234] border border-slate-800">
+                <div className="lg:col-span-4 flex items-center gap-4">
+                  <div className="w-16 h-16 rounded-2xl bg-[#0B0E14] border-2 border-emerald-500/40 flex items-center justify-center p-2 shadow-inner overflow-hidden">
+                    <img src={branding.favicon_url || '/favicon.png'} alt="Favicon Preview" className="w-full h-full object-contain" />
+                  </div>
+                  <div>
+                    <span className="text-xs font-black text-white block">Browser Favicon</span>
+                    <span className="text-[11px] text-slate-400 block">Shown in browser tabs, bookmarks & shortcuts</span>
+                  </div>
+                </div>
+
+                <div className="lg:col-span-8 flex flex-col sm:flex-row items-center gap-3">
+                  <label className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer flex items-center justify-center gap-2 shadow-md transition-all">
+                    <Upload className="w-4 h-4" /> Upload Favicon
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleImageUpload(e, 'favicon_url')}
+                      className="hidden"
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    value={branding.favicon_url}
+                    onChange={(e) => setBranding({ ...branding, favicon_url: e.target.value })}
+                    placeholder="Favicon URL (e.g. /favicon.png or https://...)"
+                    className="flex-1 w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-mono focus:outline-none focus:border-emerald-500"
+                  />
+                  {branding.favicon_url !== '/favicon.png' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = { ...branding, favicon_url: '/favicon.png' };
+                        setBranding(next);
+                        applyBrandingToDocument(next);
+                      }}
                       className="px-3 py-2 rounded-xl bg-slate-800 text-slate-400 hover:text-white text-xs font-bold"
                     >
                       Reset

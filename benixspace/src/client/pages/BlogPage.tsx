@@ -80,6 +80,8 @@ export const BlogPage: React.FC = () => {
       <SeoHead
         title="The NebeluRw Chronicle — Tech & Platform Insights"
         description="Read official publications, software engineering guides, digital marketing strategies, and technology news from NebeluRw Co. Ltd."
+        ogImage={leadArticle?.featured_image_url || undefined}
+        type="website"
       />
 
       <div className="bg-slate-50 min-h-screen py-10 font-sans">

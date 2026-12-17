@@ -22,6 +22,13 @@ export const SeoHead: React.FC<SeoHeadProps> = ({
 }) => {
   const currentUrl = canonicalUrl || (typeof window !== 'undefined' ? window.location.href : 'https://benix.space');
   const siteTitle = title.includes('NebeluRw') || title.includes('BenixSpace') ? title : `${title} | BenixSpace — NebeluRw Co. Ltd`;
+  const resolveAbsolute = (value: string) => {
+    if (!value) return value;
+    if (/^https?:\/\//i.test(value) || value.startsWith('data:')) return value;
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://benix.space';
+    return `${origin}${value.startsWith('/') ? '' : '/'}${value}`;
+  };
+  const resolvedOgImage = resolveAbsolute(ogImage || 'https://benix.space/og-main.png');
 
   // Default Organization & Website Schema
   const defaultSchema = {
@@ -29,7 +36,7 @@ export const SeoHead: React.FC<SeoHeadProps> = ({
     '@type': 'Organization',
     name: 'NebeluRw Co. Ltd',
     url: 'https://benix.space',
-    logo: ogImage,
+    logo: resolvedOgImage,
     founder: {
       '@type': 'Person',
       name: 'Benir Benjamin'
@@ -55,14 +62,14 @@ export const SeoHead: React.FC<SeoHeadProps> = ({
       <meta property="og:description" content={description} />
       <meta property="og:type" content={type} />
       <meta property="og:url" content={currentUrl} />
-      <meta property="og:image" content={ogImage} />
+      <meta property="og:image" content={resolvedOgImage} />
 
       {/* Twitter Cards */}
       <meta name="twitter:card" content="summary_large_image" />
       <meta name="twitter:site" content="@benirbenjamin" />
       <meta name="twitter:title" content={siteTitle} />
       <meta name="twitter:description" content={description} />
-      <meta name="twitter:image" content={ogImage} />
+      <meta name="twitter:image" content={resolvedOgImage} />
 
       {/* Schema.org JSON-LD Structured Data */}
       <script type="application/ld+json">

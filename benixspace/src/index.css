@@ -27,6 +27,22 @@
   backface-visibility: hidden;
 }
 
+/* Ad slot slide transition between Google and custom ads */
+@keyframes adSlotSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.ad-slot-slide {
+  animation: adSlotSlideIn 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 /* Floating animation keyframes */
 @keyframes float-slow {
   0%, 100% {

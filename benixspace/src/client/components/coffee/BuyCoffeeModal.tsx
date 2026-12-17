@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { getStoredBranding } from '../../utils/branding';
 import {
   X,
   Heart,
@@ -259,7 +260,12 @@ export const BuyCoffeeModal: React.FC = () => {
           customizations: {
             title: 'Benix.Space - Buy Us a Coffee',
             description: `Buying ${cupsCount} ☕ coffee cup(s) to support live streaming and creators!`,
-            logo: `${window.location.origin}/logo.png`,
+            logo: (() => {
+              const l = getStoredBranding().logo_url;
+              if (/^https?:\/\//i.test(l)) return l;
+              if (l.startsWith('/')) return `${window.location.origin}${l}`;
+              return `${window.location.origin}/logo.png`;
+            })(),
           },
           callback: (response: any) => {
             setSuccessData({

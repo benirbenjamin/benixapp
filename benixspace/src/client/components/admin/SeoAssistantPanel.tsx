@@ -81,6 +81,20 @@ export const SeoAssistantPanel: React.FC<SeoAssistantPanelProps> = ({
             </div>
           </div>
 
+          <div className={`p-3 rounded-2xl border text-xs font-bold ${
+            seoResult.score >= 80
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+              : seoResult.score >= 60
+              ? 'bg-amber-50 border-amber-200 text-amber-700'
+              : 'bg-rose-50 border-rose-200 text-rose-700'
+          }`}>
+            {seoResult.score >= 80
+              ? 'Very likely to rank well in Google search and social feeds.'
+              : seoResult.score >= 60
+              ? 'Moderately likely to rank — fix the highlighted items to improve search visibility.'
+              : 'Low search visibility — complete the SEO checklist before publishing.'}
+          </div>
+
           {/* Checklist Suggestions */}
           <div className="space-y-2">
             <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Actionable Recommendations</h4>

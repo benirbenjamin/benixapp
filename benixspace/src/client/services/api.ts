@@ -240,8 +240,9 @@ export async function fetchArticles(params?: { category?: string; search?: strin
   if (params?.search) query.append('search', params.search);
   if (params?.status) query.append('status', params.status);
 
-  const remote = await tryRemoteFetch<{ articles: Article[] }>(`/api/blog?${query.toString()}`);
-  if (remote?.articles && Array.isArray(remote.articles) && remote.articles.length > 0) {
+  const token = getAuthToken();
+  const remote = await tryRemoteFetch<{ articles: Article[] }>(`/api/blog?${query.toString()}`, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
+  if (remote?.articles && Array.isArray(remote.articles) && (remote.articles.length > 0 || Boolean(params?.status))) {
     setLocalData('benix_articles', remote.articles);
     return remote.articles;
   }
@@ -257,7 +258,8 @@ export async function fetchArticles(params?: { category?: string; search?: strin
 }
 
 export async function fetchArticleBySlug(slug: string): Promise<Article> {
-  const remote = await tryRemoteFetch<{ article: Article }>(`/api/blog/${slug}`);
+  const token = getAuthToken();
+  const remote = await tryRemoteFetch<{ article: Article }>(`/api/blog/${slug}`, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
   if (remote?.article) return remote.article;
 
   const localList = getLocalData<Article[]>('benix_articles', INITIAL_ARTICLES);
@@ -452,6 +454,11 @@ export async function saveArticle(articleData: Partial<Article>, isEdit: boolean
   const token = getAuthToken();
   const url = isEdit ? `/api/blog/${articleData.id}` : '/api/blog';
   const method = isEdit ? 'PUT' : 'POST';
+  const payload = {
+    ...articleData,
+    og_image_url: articleData.og_image_url || articleData.featured_image_url || '',
+    tags: typeof articleData.tags === 'string' ? articleData.tags : JSON.stringify(articleData.tags || [])
+  };
 
   const remote = await tryRemoteFetch<{ article: Article }>(url, {
     method,
@@ -459,40 +466,24 @@ export async function saveArticle(articleData: Partial<Article>, isEdit: boolean
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`
     },
-    body: JSON.stringify(articleData)
+    body: JSON.stringify(payload)
   });
 
-  let currentList = getLocalData<Article[]>('benix_articles', INITIAL_ARTICLES);
-  let savedArticle: Article;
-
-  if (isEdit && articleData.id) {
-    const idx = currentList.findIndex((a) => a.id === Number(articleData.id) || a.slug === String(articleData.id));
-    if (idx !== -1) {
-      currentList[idx] = { ...currentList[idx], ...articleData } as Article;
-      savedArticle = currentList[idx];
-    } else {
-      savedArticle = { id: Number(articleData.id) || Date.now(), ...articleData } as Article;
-      currentList.unshift(savedArticle);
-    }
-  } else {
-    savedArticle = {
-      id: Date.now(),
-      title: articleData.title || 'New Article',
-      slug: articleData.slug || `article-${Date.now()}`,
-      summary: articleData.summary || '',
-      content: articleData.content || '',
-      featured_image_url: articleData.featured_image_url || 'https://i.postimg.cc/Hnj1LYRT/online-banks.png',
-      category: articleData.category || 'Technology',
-      tags: typeof articleData.tags === 'string' ? articleData.tags : JSON.stringify(articleData.tags || []),
-      author_name: articleData.author_name || 'Benir Benjamin',
-      status: articleData.status || 'published',
-      published_at: new Date().toISOString()
-    } as Article;
-    currentList.unshift(savedArticle);
+  if (!remote?.article) {
+    throw new Error('Could not save the article to the server. Please check your admin session and try again.');
   }
 
+  let currentList = getLocalData<Article[]>('benix_articles', INITIAL_ARTICLES);
+  const savedArticle = remote.article;
+  if (isEdit && articleData.id) {
+    const idx = currentList.findIndex((a) => Number(a.id) === Number(articleData.id) || a.slug === String(articleData.slug || ''));
+    if (idx !== -1) currentList[idx] = { ...currentList[idx], ...savedArticle };
+    else currentList.unshift(savedArticle);
+  } else {
+    currentList.unshift(savedArticle);
+  }
   setLocalData('benix_articles', currentList);
-  return remote?.article || savedArticle;
+  return savedArticle;
 }
 
 export async function deleteArticle(id: number) {
@@ -614,7 +605,7 @@ export async function deleteUser(id: number) {
 export async function updateArticleStatus(id: number, status: 'published' | 'pending_review' | 'draft') {
   const token = getAuthToken();
   const remote = await tryRemoteFetch(`/api/blog/${id}/status`, {
-    method: 'PUT',
+    method: 'PATCH',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`

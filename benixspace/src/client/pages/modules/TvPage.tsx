@@ -105,6 +105,10 @@ export const TvPage: React.FC = () => {
 
   const handlePlayStation = (station: Station) => {
     playTv(station);
+    try {
+      const slug = station.slug || String(station.id);
+      window.history.replaceState({}, '', `/tv?station=${encodeURIComponent(slug)}`);
+    } catch {}
   };
 
   const countryOptions = useMemo(() => {
@@ -165,8 +169,10 @@ export const TvPage: React.FC = () => {
   return (
     <div className="bg-[#0B0E14] text-slate-100 min-h-screen pb-28 font-sans selection:bg-blue-600 selection:text-white">
       <SeoHead
-        title="Live TV Broadcasts & Channels — BenixSpace"
-        description="Stream official live television channels in Rwanda and globally. Watch RTV, KC2, BTN, TV10, Isibo TV, France 24, and CBS News in high definition."
+        title={activeChannel?.name ? `${activeChannel.name} Live TV — BenixSpace` : "Live TV Broadcasts & Channels — BenixSpace"}
+        description={activeChannel?.description || "Stream official live television channels in Rwanda and globally. Watch RTV, KC2, BTN, TV10, Isibo TV, France 24, and CBS News in high definition."}
+        ogImage={activeChannel?.logo_url || stations[0]?.logo_url || undefined}
+        canonicalUrl={activeChannel?.slug ? `https://benix.space/tv?station=${encodeURIComponent(activeChannel.slug)}` : undefined}
       />
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
@@ -332,11 +338,11 @@ export const TvPage: React.FC = () => {
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-              {filteredStations.map((station) => {
+              {filteredStations.map((station, idx) => {
                 const isFav = favoriteSlugs.includes(station.slug);
                 return (
+                  <React.Fragment key={station.id || station.slug}>
                   <div
-                    key={station.id || station.slug}
                     onClick={() => handlePlayStation(station)}
                     className="group rounded-3xl bg-[#131926] border border-slate-800/80 hover:border-blue-500/50 p-4 transition-all duration-300 hover:shadow-2xl hover:shadow-blue-900/10 flex flex-col justify-between cursor-pointer"
                   >
@@ -413,6 +419,17 @@ export const TvPage: React.FC = () => {
                       </button>
                     </div>
                   </div>
+                  {idx % 8 === 3 && (
+                    <SmartAdSlot
+                      variant="card"
+                      format="rectangle"
+                      minHeight={180}
+                      maxHeight={340}
+                      label="Sponsored"
+                      rotateSeconds={20}
+                    />
+                  )}
+                  </React.Fragment>
                 );
               })}
             </div>

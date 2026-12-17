@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { getStoredBranding } from '../../utils/branding';
 import { notificationSound } from '../../utils/notificationSound';
 import {
   X,
@@ -455,7 +456,12 @@ export const WalletModal: React.FC<Props> = ({ isOpen, onClose, initialTab = 'ba
           customizations: {
             title: 'Benix.Space Central Wallet',
             description: `Deposit ${num} ${depositCurrency.code} (≈ ${convertedRwf.toLocaleString()} RWF)`,
-            logo: `${window.location.origin}/logo.png`
+            logo: (() => {
+              const l = getStoredBranding().logo_url;
+              if (/^https?:\/\//i.test(l)) return l;
+              if (l.startsWith('/')) return `${window.location.origin}${l}`;
+              return `${window.location.origin}/logo.png`;
+            })()
           },
           callback: async (response: any) => {
             // 4. Verify payment reference on backend & credit wallet

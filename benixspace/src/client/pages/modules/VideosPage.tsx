@@ -1176,7 +1176,13 @@ export const VideosPage: React.FC<{ initialTab?: 'videos' | 'shorts' }> = ({ ini
             ? `${activeVideo.title} — Watch on BenixSpace`
             : "Creator Studio & Video Hub — BenixSpace"
         }
-        description="Stream Rwandan concert streams, exclusive comedy shows, choir harmonies, and documentaries. Monetize with 15% instant affiliate commissions."
+        description={
+          activeVideo?.description ||
+          "Stream Rwandan concert streams, exclusive comedy shows, choir harmonies, and documentaries. Monetize with 15% instant affiliate commissions."
+        }
+        ogImage={activeVideo?.thumbnail || activeVideo?.thumbnailUrl || activeVideo?.channelAvatar || undefined}
+        canonicalUrl={activeVideo?.id ? `https://benix.space/videos/${activeVideo.id}` : undefined}
+        type="video.other"
       />
 
       <div className="max-w-7xl mx-auto px-2 sm:px-6 lg:px-8 pt-3 sm:pt-6 space-y-3 sm:space-y-6">
@@ -1836,11 +1842,11 @@ export const VideosPage: React.FC<{ initialTab?: 'videos' | 'shorts' }> = ({ ini
 
             {/* Video Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-              {filteredVideos.map((video) => {
+              {filteredVideos.map((video, idx) => {
                 const unlocked = isVideoUnlocked(video);
                 return (
+                  <React.Fragment key={video.id}>
                   <div
-                    key={video.id}
                     className="group rounded-3xl bg-[#131926] border border-slate-800/80 hover:border-purple-500/50 p-4 transition-all duration-300 hover:shadow-2xl hover:shadow-purple-950/30 flex flex-col justify-between"
                   >
                     <div>
@@ -1945,6 +1951,17 @@ export const VideosPage: React.FC<{ initialTab?: 'videos' | 'shorts' }> = ({ ini
                       </button>
                     </div>
                   </div>
+                  {idx % 6 === 2 && (
+                    <SmartAdSlot
+                      variant="card"
+                      format="rectangle"
+                      minHeight={180}
+                      maxHeight={340}
+                      label="Sponsored"
+                      rotateSeconds={20}
+                    />
+                  )}
+                  </React.Fragment>
                 );
               })}
             </div>

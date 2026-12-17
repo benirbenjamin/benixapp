@@ -16,6 +16,17 @@
     { "source": "/share/(.*)", "destination": "/api/index?__path=share/$1" },
     { "source": "/api", "destination": "/api/index" },
     { "source": "/api/(.*)", "destination": "/api/index?__path=$1" },
+    {
+      "source": "/((?!api/).*)",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(facebookexternalhit|facebot|twitterbot|WhatsApp|whatsapp|TelegramBot|telegrambot|LinkedInBot|linkedinbot|Slackbot|slackbot|Discordbot|discordbot|googlebot|Googlebot|bingbot|Bingbot|yandex|Yandex|applebot|Applebot|pinterest|embedly).*"
+        }
+      ],
+      "destination": "/api/index?__path=og/$1"
+    },
     { "source": "/((?!api/).*)", "destination": "/benixspace/dist/$1" }
   ],
   "headers": [

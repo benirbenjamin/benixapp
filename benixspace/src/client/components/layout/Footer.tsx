@@ -23,8 +23,14 @@ export const Footer: React.FC = () => {
   });
 
   useEffect(() => {
-    const savedLogo = localStorage.getItem('benix_platform_logo');
-    if (savedLogo) setLogo(savedLogo);
+    const syncLogo = () => {
+      try {
+        const saved = localStorage.getItem('benix_platform_logo');
+        if (saved) setLogo(saved);
+      } catch {}
+    };
+    syncLogo();
+    window.addEventListener('benix:branding-updated', syncLogo);
 
     const savedSettings = localStorage.getItem('benix_platform_settings');
     if (savedSettings) {
@@ -66,6 +72,7 @@ export const Footer: React.FC = () => {
         }
       })
       .catch(() => {});
+    return () => window.removeEventListener('benix:branding-updated', syncLogo);
   }, []);
 
   return (

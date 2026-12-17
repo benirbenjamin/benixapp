@@ -22,10 +22,15 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
   const navigate = useNavigate();
 
   useEffect(() => {
-    const savedLogo = localStorage.getItem('benix_platform_logo');
-    if (savedLogo) {
-      setCustomLogo(savedLogo);
-    }
+    const syncLogo = () => {
+      try {
+        const savedLogo = localStorage.getItem('benix_platform_logo');
+        if (savedLogo) setCustomLogo(savedLogo);
+      } catch {}
+    };
+    syncLogo();
+    window.addEventListener('benix:branding-updated', syncLogo);
+    return () => window.removeEventListener('benix:branding-updated', syncLogo);
   }, []);
 
   const handleLogout = () => {
