@@ -16,25 +16,41 @@ import {
 import { getAuthToken } from '../../services/api';
 import { AdminUserDetailModal } from './AdminUserDetailModal';
 
-export const AdminUsersPanel: React.FC = () => {
+interface AdminUsersPanelProps {
+  initialUserId?: string | null;
+  onInitialUserConsumed?: () => void;
+}
+
+export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
+  initialUserId,
+  onInitialUserConsumed
+}) => {
   const [users, setUsers] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState<string>('');
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
 
   const fetchUsers = async () => {
     setLoading(true);
+    setError(null);
     try {
       const token = getAuthToken();
       const res = await fetch('/api/admin/users', {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
-      const data = await res.json();
-      if (data.users) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to load users from server.');
+      }
+      if (Array.isArray(data.users)) {
+        setUsers(data.users);
+      } else if (data.users) {
         setUsers(data.users);
       }
     } catch (err: any) {
       console.error('Failed to load users:', err);
+      setError(err.message || 'Failed to load users.');
     } finally {
       setLoading(false);
     }
@@ -43,6 +59,13 @@ export const AdminUsersPanel: React.FC = () => {
   useEffect(() => {
     fetchUsers();
   }, []);
+
+  useEffect(() => {
+    if (initialUserId) {
+      setSelectedUserId(initialUserId);
+      onInitialUserConsumed?.();
+    }
+  }, [initialUserId]);
 
   const filtered = users.filter((u) => {
     if (!search.trim()) return true;
@@ -120,6 +143,18 @@ export const AdminUsersPanel: React.FC = () => {
           <div className="py-16 text-center text-slate-500 text-xs space-y-3">
             <div className="w-8 h-8 border-2 border-blue-400 border-t-transparent rounded-full animate-spin mx-auto" />
             <p>Loading registered user directory...</p>
+          </div>
+        ) : error ? (
+          <div className="py-16 text-center text-rose-300 text-xs space-y-3">
+            <AlertTriangle className="w-10 h-10 mx-auto text-rose-400" />
+            <p className="font-bold text-sm">Could not load users</p>
+            <p className="text-slate-400 max-w-md mx-auto">{error}</p>
+            <button
+              onClick={fetchUsers}
+              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs inline-flex items-center gap-1.5"
+            >
+              Retry
+            </button>
           </div>
         ) : filtered.length === 0 ? (
           <div className="py-16 text-center text-slate-500 text-xs space-y-2">

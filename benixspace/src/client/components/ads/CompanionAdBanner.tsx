@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ADS_CONFIG } from '../../config/ads';
-import { AdSenseUnit } from '../common/AdSenseUnit';
+import { SmartAdSlot } from './SmartAdSlot';
 
 interface CompanionAdBannerProps {
   slot?: string;
@@ -29,22 +29,15 @@ export const CompanionAdBanner: React.FC<CompanionAdBannerProps> = ({
   }, [refreshIntervalSeconds]);
 
   return (
-    <div className={`w-full overflow-hidden my-4 ${className}`}>
-      {label && (
-        <div className="flex items-center justify-between text-[10px] font-bold text-slate-500 uppercase tracking-widest px-2 mb-1.5">
-          <span>{label}</span>
-          <span className="text-slate-600">Google AdSense</span>
-        </div>
-      )}
-      <div className="rounded-2xl border border-slate-800 bg-[#0E131E] p-2 flex items-center justify-center min-h-[90px] overflow-hidden shadow-inner">
-        <AdSenseUnit
-          key={adKey}
-          slot={slot}
-          format="horizontal"
-          responsive={true}
-          className="my-0"
-        />
-      </div>
+    <div className={`w-full ${className}`}>
+      <SmartAdSlot
+        key={adKey}
+        slot={slot}
+        format="horizontal"
+        minHeight={90}
+        maxHeight={250}
+        label={label}
+      />
     </div>
   );
 };

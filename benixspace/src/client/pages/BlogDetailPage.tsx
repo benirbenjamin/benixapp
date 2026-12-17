@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { SeoHead } from '../components/common/SeoHead';
 import { ArticleAdInjector } from '../components/common/ArticleAdInjector';
-import { AdSenseUnit } from '../components/common/AdSenseUnit';
+import { SmartAdSlot } from '../components/ads/SmartAdSlot';
 import { CommentSection } from '../components/blog/CommentSection';
 import { fetchArticleBySlug, fetchArticles, incrementArticleViews } from '../services/api';
 import { trackPageView } from '../analytics/tracker';
@@ -157,7 +157,7 @@ export const BlogDetailPage: React.FC = () => {
 
             {/* In-Article Bottom Banner Ad */}
             <div className="my-8">
-              <AdSenseUnit className="w-full" />
+              <SmartAdSlot className="w-full" theme="light" minHeight={90} maxHeight={250} label="Sponsored" />
             </div>
 
             {/* Tags */}

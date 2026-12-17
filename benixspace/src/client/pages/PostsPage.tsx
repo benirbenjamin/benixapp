@@ -4,6 +4,7 @@ import { SeoHead } from '../components/common/SeoHead';
 import { useAuth } from '../context/AuthContext';
 import { showToast } from '../utils/toast';
 import { Share2, Zap, X, Copy, Check, ExternalLink, Play } from 'lucide-react';
+import { SmartAdSlot } from '../components/ads/SmartAdSlot';
 
 interface PostItem {
   id: string;
@@ -143,6 +144,10 @@ export const PostsPage: React.FC = () => {
             </div>
           </div>
 
+          <div className="max-w-4xl mx-auto w-full">
+            <SmartAdSlot format="auto" minHeight={90} maxHeight={220} label="Sponsored" />
+          </div>
+
           {loading ? (
             <div className="py-20 text-center text-slate-400 text-sm">Loading posts...</div>
           ) : posts.length === 0 && ads.length === 0 ? (
@@ -269,6 +274,10 @@ export const PostsPage: React.FC = () => {
               })}
             </div>
           )}
+
+          <div className="max-w-4xl mx-auto w-full pt-2">
+            <SmartAdSlot format="horizontal" minHeight={70} maxHeight={160} label="Sponsored" />
+          </div>
         </div>
       </div>
 

@@ -7,8 +7,7 @@ import { AppAccessWizardModal } from '../../components/modals/AppAccessWizardMod
 import { LiveTVPlayer } from '../../components/player/LiveTVPlayer';
 import { SidebarRecommendationsMixedAds } from '../../components/ads/SidebarRecommendationsMixedAds';
 import { CompanionAdBanner } from '../../components/ads/CompanionAdBanner';
-import { AdSenseUnit } from '../../components/common/AdSenseUnit';
-import { ADS_CONFIG } from '../../config/ads';
+import { SmartAdSlot } from '../../components/ads/SmartAdSlot';
 import { TVLiveChat } from '../../components/chat/TVLiveChat';
 import { SeoHead } from '../../components/common/SeoHead';
 import {
@@ -225,6 +224,11 @@ export const TvPage: React.FC = () => {
               </div>
             </div>
 
+            {/* Inline ad between channel details and live chat */}
+            <div className="w-full">
+              <SmartAdSlot format="auto" minHeight={90} maxHeight={220} label="Sponsored" />
+            </div>
+
             {/* Live Chat for TV Channel */}
             <TVLiveChat station={activeChannel} />
           </div>
@@ -290,17 +294,9 @@ export const TvPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Inline responsive ad (compact) */}
+        {/* Inline responsive ad (compact, Google + submitted rotation) */}
         <div className="my-6 max-w-4xl mx-auto w-full">
-          <AdSenseUnit
-            slot={ADS_CONFIG.SLOTS.IN_FEED_BANNER}
-            clientId={ADS_CONFIG.CLIENT_ID}
-            format="auto"
-            responsive={true}
-            minHeight={90}
-            maxHeight={250}
-            timeoutMs={6000}
-          />
+          <SmartAdSlot format="auto" minHeight={90} maxHeight={250} label="Sponsored" />
         </div>
 
         {/* Stations Grid */}
@@ -421,6 +417,11 @@ export const TvPage: React.FC = () => {
               })}
             </div>
           )}
+        </div>
+
+        {/* Bottom inline ad slot */}
+        <div className="my-4 max-w-4xl mx-auto w-full">
+          <SmartAdSlot format="horizontal" minHeight={70} maxHeight={170} label="Sponsored" />
         </div>
 
         {/* Non-Logged In Callout Banner */}

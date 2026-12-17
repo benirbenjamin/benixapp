@@ -23,7 +23,11 @@ import {
 } from 'lucide-react';
 import { getAuthToken } from '../../services/api';
 
-export const AdminMonetizationPanel: React.FC = () => {
+interface AdminMonetizationPanelProps {
+  onOpenUser?: (userId: string) => void;
+}
+
+export const AdminMonetizationPanel: React.FC<AdminMonetizationPanelProps> = ({ onOpenUser }) => {
   const [loading, setLoading] = useState<boolean>(true);
   const [savingSettings, setSavingSettings] = useState<boolean>(false);
   const [search, setSearch] = useState<string>('');
@@ -601,6 +605,16 @@ export const AdminMonetizationPanel: React.FC = () => {
                           >
                             <Send className="w-3 h-3" /> Send Notice
                           </button>
+
+                          {onOpenUser && (
+                            <button
+                              onClick={() => onOpenUser(String(creator.id))}
+                              className="px-2.5 py-1.5 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 rounded-lg text-[11px] font-bold transition inline-flex items-center gap-1"
+                              title="Open user profile, wallet and full transactions"
+                            >
+                              <ExternalLink className="w-3 h-3" /> User Profile & Wallet
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -630,9 +644,24 @@ export const AdminMonetizationPanel: React.FC = () => {
               </button>
             </div>
 
-            <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs">
-              <div className="font-bold text-white">{selectedCreator.channel_name}</div>
-              <div className="text-slate-400 text-[11px]">{selectedCreator.email}</div>
+            <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-bold text-white truncate">{selectedCreator.channel_name}</div>
+                <div className="text-slate-400 text-[11px] truncate">{selectedCreator.email}</div>
+              </div>
+              {onOpenUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const uid = String(selectedCreator.id);
+                    setSelectedCreator(null);
+                    onOpenUser(uid);
+                  }}
+                  className="shrink-0 px-2.5 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 text-[10px] font-bold inline-flex items-center gap-1"
+                >
+                  <ExternalLink className="w-3 h-3" /> Profile
+                </button>
+              )}
             </div>
 
             <div className="space-y-3">

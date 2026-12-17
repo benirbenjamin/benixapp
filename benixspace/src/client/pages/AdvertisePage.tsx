@@ -132,7 +132,8 @@ export const AdvertisePage: React.FC = () => {
   };
 
   const currentBalance = Number(wallet?.balance || 0);
-  const canAfford = currentBalance >= dailyBudget;
+  const totalBudgetRequired = Number(metrics.totalCost || dailyBudget);
+  const canAfford = currentBalance >= totalBudgetRequired;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -148,8 +149,9 @@ export const AdvertisePage: React.FC = () => {
     }
 
     if (!canAfford) {
+      const shortfall = Math.max(0, totalBudgetRequired - currentBalance);
       setStatusMsg({
-        text: `Insufficient wallet balance. Launching this ad requires at least 1 day budget of ${dailyBudget.toLocaleString()} RWF. Your current balance is ${currentBalance.toLocaleString()} RWF.`,
+        text: `Insufficient wallet balance. This campaign needs a total budget of ${totalBudgetRequired.toLocaleString()} RWF (${dailyBudget.toLocaleString()} RWF/day). Your balance is ${currentBalance.toLocaleString()} RWF. Please deposit at least ${shortfall.toLocaleString()} RWF more.`,
         error: true
       });
       return;
@@ -532,7 +534,10 @@ export const AdvertisePage: React.FC = () => {
                 <span className="text-[10px] uppercase font-bold text-slate-400 block">Total Estimated Campaign Spend</span>
                 <span className="text-xl font-black text-white">{metrics.totalCost.toLocaleString()} RWF</span>
                 <span className="text-[10px] text-emerald-400 font-bold block mt-0.5">
-                  Deposit deducted: {dailyBudget.toLocaleString()} RWF
+                  First day deducted now: {dailyBudget.toLocaleString()} RWF
+                </span>
+                <span className="text-[10px] text-slate-400 block">
+                  Wallet must cover full total budget ({totalBudgetRequired.toLocaleString()} RWF). Later days are pay-as-you-go.
                 </span>
               </div>
 

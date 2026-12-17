@@ -34,8 +34,7 @@ import { AppAccessWizardModal } from '../modals/AppAccessWizardModal';
 import { SubmitAdModal } from '../modals/SubmitAdModal';
 import { formatCurrencyCompact } from '../../utils/formatCurrency';
 import { useCurrency, CurrencyToggle } from '../../context/CurrencyContext';
-import { AdSenseUnit } from '../common/AdSenseUnit';
-import { ADS_CONFIG } from '../../config/ads';
+import { SmartAdSlot } from '../ads/SmartAdSlot';
 
 export const YouTubeSidebar: React.FC = () => {
   const { isExpanded, isMobileOpen, isMoreExpanded, closeMobile, toggleMore, toggleExpanded } = useSidebar();
@@ -539,15 +538,12 @@ export const YouTubeSidebar: React.FC = () => {
             Sponsored
           </span>
           <div className="rounded-2xl border border-slate-800 bg-[#0E131E] p-1.5 flex items-center justify-center min-h-[110px] max-h-[250px] overflow-hidden">
-            <AdSenseUnit
-              slot={ADS_CONFIG.SLOTS.SIDEBAR_BANNER}
-              clientId={ADS_CONFIG.CLIENT_ID}
+            <SmartAdSlot
               format="rectangle"
-              responsive={true}
-              className="my-0"
               minHeight={110}
               maxHeight={250}
-              timeoutMs={6000}
+              label="Sponsored"
+              className="my-0"
             />
           </div>
         </div>

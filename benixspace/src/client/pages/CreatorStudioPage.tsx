@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { SeoHead } from '../components/common/SeoHead';
+import { SmartAdSlot } from '../components/ads/SmartAdSlot';
 import { CreateMediaModal } from '../components/modals/CreateMediaModal';
 import {
   Film,
@@ -423,6 +424,11 @@ export const CreatorStudioPage: React.FC = () => {
       </div>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
+
+        {/* Sponsored slot (Google + submitted rotation, collapses when unfilled) */}
+        <div className="max-w-4xl mx-auto w-full">
+          <SmartAdSlot format="auto" minHeight={90} maxHeight={220} label="Sponsored" />
+        </div>
         
         {/* Monetization Status / Warning Banner */}
         {analytics?.monetizationNotice && (

@@ -5,6 +5,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { useCurrency, CurrencyToggle } from '../context/CurrencyContext';
 import { SeoHead } from '../components/common/SeoHead';
+import { SmartAdSlot } from '../components/ads/SmartAdSlot';
 import { WalletModal } from '../components/modals/WalletModal';
 import { SubmitAdModal } from '../components/modals/SubmitAdModal';
 import { DashboardCreatorBar } from '../components/dashboard/DashboardCreatorBar';
@@ -755,6 +756,11 @@ export const DashboardPage: React.FC = () => {
               </button>
             );
           })}
+        </div>
+
+        {/* Sponsored slot */}
+        <div className="max-w-4xl mx-auto w-full">
+          <SmartAdSlot format="auto" minHeight={90} maxHeight={220} label="Sponsored" />
         </div>
 
         {saveSuccess && (

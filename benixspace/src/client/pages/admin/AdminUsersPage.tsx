@@ -164,9 +164,9 @@ export const AdminUsersPage: React.FC = () => {
                       <td className="p-4 font-bold text-slate-900">
                         <div className="flex items-center gap-3">
                           <div className="w-9 h-9 rounded-xl bg-sky-100 text-sky-600 font-bold flex items-center justify-center text-xs">
-                            {u.name.substring(0, 2).toUpperCase()}
+                            {(u.name || 'U').substring(0, 2).toUpperCase()}
                           </div>
-                          <span>{u.name}</span>
+                          <span>{u.name || 'Unnamed User'}</span>
                         </div>
                       </td>
                       <td className="p-4 text-slate-600 text-xs font-mono">{u.email}</td>

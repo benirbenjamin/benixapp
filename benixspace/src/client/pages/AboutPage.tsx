@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { SeoHead } from '../components/common/SeoHead';
-import { AdSenseUnit } from '../components/common/AdSenseUnit';
+import { SmartAdSlot } from '../components/ads/SmartAdSlot';
 import { trackPageView } from '../analytics/tracker';
 import {
   Rocket, ShieldCheck, Mail, Phone, MapPin, ArrowRight,
@@ -158,7 +158,7 @@ export const AboutPage: React.FC = () => {
 
           {/* AdSense Unit */}
           <div className="py-4">
-            <AdSenseUnit className="w-full" />
+            <SmartAdSlot className="w-full" theme="light" minHeight={90} maxHeight={250} label="Sponsored" />
           </div>
 
           {/* How to make money */}

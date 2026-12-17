@@ -188,6 +188,7 @@ export const AdminDashboardPage: React.FC = () => {
 
   // Active App Management Tab
   const [activeAppTab, setActiveAppTab] = useState<'videos' | 'marketplace' | 'tv_radio' | 'kunda' | 'voxify' | 'games' | 'ads' | 'monetization' | 'stories' | 'users' | 'deposits' | 'withdrawals' | 'ledger_db' | 'benixpay'>('videos');
+  const [selectedAdminUserId, setSelectedAdminUserId] = useState<string | null>(null);
 
   // Monetization & Creators Control State
   const [monetizationSettings, setMonetizationSettings] = useState({ requiredWatchHours: 300, requiredSubscribers: 30 });
@@ -1131,7 +1132,10 @@ export const AdminDashboardPage: React.FC = () => {
           {/* TAB 0: UNIFIED USERS & WALLET CONTROL */}
           {activeAppTab === 'users' && (
             <div className="space-y-6 animate-fade-in">
-              <AdminUsersPanel />
+              <AdminUsersPanel
+                initialUserId={selectedAdminUserId}
+                onInitialUserConsumed={() => setSelectedAdminUserId(null)}
+              />
             </div>
           )}
 
@@ -1783,7 +1787,12 @@ export const AdminDashboardPage: React.FC = () => {
           {/* TAB 8: CREATOR MONETIZATION POLICIES & PARTNER AUDIT */}
           {activeAppTab === 'monetization' && (
             <div className="space-y-6 animate-fade-in">
-              <AdminMonetizationPanel />
+              <AdminMonetizationPanel
+                onOpenUser={(uid) => {
+                  setSelectedAdminUserId(uid);
+                  setActiveAppTab('users');
+                }}
+              />
             </div>
           )}
 
@@ -2057,9 +2066,23 @@ export const AdminDashboardPage: React.FC = () => {
                 </button>
               </div>
 
-              <div className="p-3 rounded-2xl bg-[#0B0E14] border border-slate-800 text-xs space-y-1">
-                <p className="font-bold text-white">{warningModalCreator.channel_name || warningModalCreator.name}</p>
-                <span className="text-slate-400 font-mono block text-[11px]">{warningModalCreator.email}</span>
+              <div className="p-3 rounded-2xl bg-[#0B0E14] border border-slate-800 text-xs space-y-2">
+                <div>
+                  <p className="font-bold text-white">{warningModalCreator.channel_name || warningModalCreator.name}</p>
+                  <span className="text-slate-400 font-mono block text-[11px]">{warningModalCreator.email}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const uid = String(warningModalCreator.id);
+                    setWarningModalCreator(null);
+                    setSelectedAdminUserId(uid);
+                    setActiveAppTab('users');
+                  }}
+                  className="w-full py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 text-[11px] font-bold inline-flex items-center justify-center gap-1.5"
+                >
+                  <Users className="w-3.5 h-3.5" /> Open User Profile & Wallet
+                </button>
               </div>
 
               <div className="space-y-3">

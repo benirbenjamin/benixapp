@@ -6489,6 +6489,12 @@ interface CustomAdCampaign {
   cpcBid: number; // RWF per click
   dailyBudget: number;
   durationDays: number;
+  totalBudget?: number;
+  dailySpent?: number;
+  dailySpendDate?: string | null;
+  prepaidDate?: string | null;
+  pausedReason?: string | null;
+  weight?: number;
   currentImpressions: number;
   currentClicks: number;
   totalSpent: number;
@@ -6520,6 +6526,11 @@ const initAdsTable = async () => {
         cpm_bid NUMERIC DEFAULT 20,
         cpc_bid NUMERIC DEFAULT 15,
         duration_days INT DEFAULT 7,
+        total_budget NUMERIC DEFAULT 0,
+        daily_spent NUMERIC DEFAULT 0,
+        daily_spend_date VARCHAR(20),
+        prepaid_date VARCHAR(20),
+        paused_reason VARCHAR(100),
         current_impressions INT DEFAULT 0,
         current_clicks INT DEFAULT 0,
         total_spent NUMERIC DEFAULT 0,
@@ -6529,6 +6540,11 @@ const initAdsTable = async () => {
         expires_at TIMESTAMP
       );
       ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS cta_text VARCHAR(64) DEFAULT 'Learn More';
+      ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS total_budget NUMERIC DEFAULT 0;
+      ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS daily_spent NUMERIC DEFAULT 0;
+      ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS daily_spend_date VARCHAR(20);
+      ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS prepaid_date VARCHAR(20);
+      ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS paused_reason VARCHAR(100);
     `);
 
     // Strictly purge all dummy/mock seed ads from database so only user-created campaigns run
@@ -6554,6 +6570,11 @@ const initAdsTable = async () => {
         cpcBid: Number(r.cpc_bid || 15),
         dailyBudget: Number(r.daily_budget || 100),
         durationDays: Number(r.duration_days || 7),
+        totalBudget: Number(r.total_budget || (Number(r.daily_budget || 100) * Number(r.duration_days || 7))),
+        dailySpent: Number(r.daily_spent || 0),
+        dailySpendDate: r.daily_spend_date || null,
+        prepaidDate: r.prepaid_date || null,
+        pausedReason: r.paused_reason || null,
         currentImpressions: Number(r.current_impressions || 0),
         currentClicks: Number(r.current_clicks || 0),
         totalSpent: Number(r.total_spent || 0),
@@ -6571,76 +6592,328 @@ const initAdsTable = async () => {
 };
 initAdsTable();
 
+let adsSchemaPromise: Promise<void> | null = null;
+
+async function ensureAdsSchema(): Promise<void> {
+  if (!adsSchemaPromise) {
+    adsSchemaPromise = (async () => {
+      try {
+        await query(`
+          CREATE TABLE IF NOT EXISTS core_custom_ads (
+            id VARCHAR(64) PRIMARY KEY,
+            user_id VARCHAR(64),
+            user_name VARCHAR(128),
+            title VARCHAR(255) NOT NULL,
+            description TEXT,
+            target_url TEXT NOT NULL,
+            media_type VARCHAR(32) DEFAULT 'image',
+            media_url TEXT NOT NULL,
+            target_audience VARCHAR(64) DEFAULT 'all',
+            target_impressions INT DEFAULT 1000,
+            daily_budget NUMERIC DEFAULT 100,
+            cpm_bid NUMERIC DEFAULT 20,
+            cpc_bid NUMERIC DEFAULT 15,
+            duration_days INT DEFAULT 7,
+            total_budget NUMERIC DEFAULT 0,
+            daily_spent NUMERIC DEFAULT 0,
+            daily_spend_date VARCHAR(20),
+            prepaid_date VARCHAR(20),
+            paused_reason VARCHAR(100),
+            current_impressions INT DEFAULT 0,
+            current_clicks INT DEFAULT 0,
+            total_spent NUMERIC DEFAULT 0,
+            status VARCHAR(32) DEFAULT 'active',
+            rejection_reason TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            expires_at TIMESTAMP
+          );
+          ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS cta_text VARCHAR(64) DEFAULT 'Learn More';
+          ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS total_budget NUMERIC DEFAULT 0;
+          ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS daily_spent NUMERIC DEFAULT 0;
+          ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS daily_spend_date VARCHAR(20);
+          ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS prepaid_date VARCHAR(20);
+          ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS paused_reason VARCHAR(100);
+        `);
+      } catch {}
+    })();
+  }
+  await adsSchemaPromise;
+}
+
+function getKigaliDateString(date: Date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Kigali',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+function computeAdWeight(ad: any): number {
+  const cpm = Number(ad.cpmBid || ad.cpm_bid || 20);
+  const cpc = Number(ad.cpcBid || ad.cpc_bid || 15);
+  const daily = Number(ad.dailyBudget || ad.daily_budget || 100);
+  return Math.max(1, cpm * 2 + cpc * 5 + daily / 100);
+}
+
+function mapCustomAdRow(r: any): CustomAdCampaign {
+  const cpmBid = Number(r.cpm_bid || 20);
+  const cpcBid = Number(r.cpc_bid || 15);
+  const dailyBudget = Number(r.daily_budget || 100);
+  const durationDays = Number(r.duration_days || 7);
+  const totalBudget = Number(r.total_budget || dailyBudget * durationDays);
+  const ad: CustomAdCampaign = {
+    id: r.id,
+    userId: r.user_id,
+    userName: r.user_name || 'Advertiser',
+    title: r.title,
+    description: r.description || '',
+    targetUrl: r.target_url,
+    mediaType: r.media_type === 'video' ? 'video' : 'image',
+    mediaUrl: r.media_url,
+    targetAudience: r.target_audience || 'all',
+    targetImpressions: Number(r.target_impressions || 1000),
+    costPerImpression: Number((cpmBid / 1000).toFixed(4)),
+    costPerClick: cpcBid,
+    cpmBid,
+    cpcBid,
+    dailyBudget,
+    durationDays,
+    totalBudget,
+    dailySpent: Number(r.daily_spent || 0),
+    dailySpendDate: r.daily_spend_date || null,
+    prepaidDate: r.prepaid_date || null,
+    pausedReason: r.paused_reason || null,
+    currentImpressions: Number(r.current_impressions || 0),
+    currentClicks: Number(r.current_clicks || 0),
+    totalSpent: Number(r.total_spent || 0),
+    status: r.status || 'active',
+    rejectionReason: r.rejection_reason || undefined,
+    createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+    expiresAt: r.expires_at ? new Date(r.expires_at).toISOString() : new Date(Date.now() + durationDays * 86400000).toISOString(),
+    ctaText: r.cta_text || 'Learn More'
+  };
+  ad.weight = computeAdWeight(ad);
+  return ad;
+}
+
+async function loadAdById(adId: string): Promise<CustomAdCampaign | null> {
+  try {
+    await ensureAdsSchema();
+    const db = await query('SELECT * FROM core_custom_ads WHERE id = $1 LIMIT 1', [adId]);
+    if (db.rowCount && db.rowCount > 0) return mapCustomAdRow(db.rows[0]);
+  } catch {}
+  return customAdCampaigns.find((a) => a.id === adId) || null;
+}
+
+async function persistAdRecord(ad: CustomAdCampaign): Promise<void> {
+  const mem = customAdCampaigns.find((a) => a.id === ad.id);
+  if (mem) Object.assign(mem, ad);
+  else customAdCampaigns.unshift(ad);
+  await query(
+    `UPDATE core_custom_ads
+     SET current_impressions = $1, current_clicks = $2, total_spent = $3,
+         daily_spent = $4, daily_spend_date = $5, status = $6, paused_reason = $7
+     WHERE id = $8`,
+    [
+      ad.currentImpressions,
+      ad.currentClicks,
+      ad.totalSpent,
+      ad.dailySpent ?? 0,
+      ad.dailySpendDate ?? null,
+      ad.status,
+      ad.pausedReason ?? null,
+      ad.id
+    ]
+  ).catch(() => {});
+}
+
+async function refreshAdAvailability(ad: CustomAdCampaign): Promise<CustomAdCampaign> {
+  const today = getKigaliDateString();
+  let changed = false;
+
+  if (ad.dailySpendDate !== today) {
+    ad.dailySpent = 0;
+    ad.dailySpendDate = today;
+    changed = true;
+    if (ad.status === 'paused' && ad.pausedReason === 'daily_budget') {
+      ad.status = 'active';
+      ad.pausedReason = null;
+    }
+  }
+
+  const now = Date.now();
+  const totalBudget = Number(ad.totalBudget || ad.dailyBudget * ad.durationDays);
+  if (ad.expiresAt && new Date(ad.expiresAt).getTime() <= now) {
+    if (ad.status !== 'paused' || ad.pausedReason !== 'expired') {
+      ad.status = 'paused';
+      ad.pausedReason = 'expired';
+      changed = true;
+    }
+  } else if (Number(ad.totalSpent || 0) >= totalBudget - 0.0001) {
+    if (ad.status !== 'paused' || ad.pausedReason !== 'budget_exhausted') {
+      ad.status = 'paused';
+      ad.pausedReason = 'budget_exhausted';
+      changed = true;
+    }
+  } else if (ad.targetImpressions > 0 && ad.currentImpressions >= ad.targetImpressions) {
+    if (ad.status !== 'paused' || ad.pausedReason !== 'quota_reached') {
+      ad.status = 'paused';
+      ad.pausedReason = 'quota_reached';
+      changed = true;
+    }
+  }
+
+  // Day 2 onwards is pay-as-you-go from the advertiser wallet.
+  if (today !== ad.prepaidDate) {
+    const minNeeded = Number(ad.costPerImpression || 0.01);
+    try {
+      const wallet = await WalletService.getOrCreateWallet(ad.userId);
+      const balance = Number(wallet.balance || 0);
+      if (balance < minNeeded) {
+        if (ad.status !== 'paused' || ad.pausedReason !== 'insufficient_funds') {
+          ad.status = 'paused';
+          ad.pausedReason = 'insufficient_funds';
+          changed = true;
+        }
+      } else if (ad.status === 'paused' && ad.pausedReason === 'insufficient_funds') {
+        ad.status = 'active';
+        ad.pausedReason = null;
+        changed = true;
+      }
+    } catch {}
+  }
+
+  if (changed) await persistAdRecord(ad);
+  return ad;
+}
+
+async function chargeAdEvent(
+  ad: CustomAdCampaign,
+  cost: number,
+  kind: 'impression' | 'click'
+): Promise<{ ok: boolean; reason?: string; ad: CustomAdCampaign }> {
+  await refreshAdAvailability(ad);
+  if (ad.status !== 'active') {
+    return { ok: false, reason: ad.pausedReason || ad.status, ad };
+  }
+
+  const dailyBudget = Number(ad.dailyBudget || 0);
+  const totalBudget = Number(ad.totalBudget || dailyBudget * ad.durationDays);
+  const dailySpent = Number(ad.dailySpent || 0);
+  const totalSpent = Number(ad.totalSpent || 0);
+
+  if (dailySpent + cost > dailyBudget + 0.0001) {
+    ad.status = 'paused';
+    ad.pausedReason = 'daily_budget';
+    await persistAdRecord(ad);
+    return { ok: false, reason: 'daily_budget', ad };
+  }
+  if (totalSpent + cost > totalBudget + 0.0001) {
+    ad.status = 'paused';
+    ad.pausedReason = 'budget_exhausted';
+    await persistAdRecord(ad);
+    return { ok: false, reason: 'budget_exhausted', ad };
+  }
+
+  const today = getKigaliDateString();
+  const isPrepaidDay = today === ad.prepaidDate;
+  if (!isPrepaidDay) {
+    try {
+      const wallet = await WalletService.getOrCreateWallet(ad.userId);
+      if (Number(wallet.balance || 0) < cost) {
+        ad.status = 'paused';
+        ad.pausedReason = 'insufficient_funds';
+        await persistAdRecord(ad);
+        return { ok: false, reason: 'insufficient_funds', ad };
+      }
+      await WalletService.debit(
+        ad.userId,
+        cost,
+        'ads',
+        kind === 'click' ? 'ad_click' : 'ad_impression',
+        `Ad ${kind}: "${ad.title}"`,
+        `tx_ad_${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+      );
+    } catch {
+      ad.status = 'paused';
+      ad.pausedReason = 'insufficient_funds';
+      await persistAdRecord(ad);
+      return { ok: false, reason: 'insufficient_funds', ad };
+    }
+  }
+
+  ad.dailySpent = Number((dailySpent + cost).toFixed(4));
+  ad.totalSpent = Number((totalSpent + cost).toFixed(4));
+  if (kind === 'click') ad.currentClicks += 1;
+  else ad.currentImpressions += 1;
+
+  if (ad.dailySpent >= dailyBudget - 0.0001) {
+    ad.status = 'paused';
+    ad.pausedReason = 'daily_budget';
+  }
+  if (ad.totalSpent >= totalBudget - 0.0001) {
+    ad.status = 'paused';
+    ad.pausedReason = 'budget_exhausted';
+  }
+  if (ad.targetImpressions > 0 && ad.currentImpressions >= ad.targetImpressions) {
+    ad.status = 'paused';
+    ad.pausedReason = 'quota_reached';
+  }
+
+  await persistAdRecord(ad);
+  return { ok: true, ad };
+}
+
+function weightedAdOrder(ads: CustomAdCampaign[]): CustomAdCampaign[] {
+  const remaining = [...ads];
+  const ordered: CustomAdCampaign[] = [];
+  while (remaining.length > 0) {
+    const weights = remaining.map((a) => Math.max(1, Number(a.weight || computeAdWeight(a))));
+    const total = weights.reduce((sum, w) => sum + w, 0);
+    let pick = Math.random() * total;
+    let idx = 0;
+    for (let i = 0; i < remaining.length; i++) {
+      pick -= weights[i];
+      if (pick <= 0) {
+        idx = i;
+        break;
+      }
+    }
+    ordered.push(remaining.splice(idx, 1)[0]);
+  }
+  return ordered;
+}
+
 // 1. Fetch active custom ads (weighted by CPM + CPC bids so higher spenders get shown more)
 app.get('/api/ads/active', async (req, res) => {
-  const now = Date.now();
-
-  // Always read the authoritative source of truth from PostgreSQL so ads are
-  // available on serverless cold starts (the in-memory array may be empty).
   try {
+    await ensureAdsSchema();
     const dbRes = await query(
-      `SELECT * FROM core_custom_ads WHERE status = 'active' ORDER BY created_at DESC LIMIT 50`
+      `SELECT * FROM core_custom_ads WHERE status IN ('active', 'paused') ORDER BY created_at DESC LIMIT 100`
     );
-    if (dbRes.rows && dbRes.rows.length > 0) {
-      const activeAds = dbRes.rows
-        .map((r: any) => ({
-          id: r.id,
-          userId: r.user_id,
-          userName: r.user_name || 'Advertiser',
-          title: r.title,
-          description: r.description || '',
-          targetUrl: r.target_url,
-          mediaType: r.media_type || 'image',
-          mediaUrl: r.media_url,
-          targetAudience: r.target_audience || 'all',
-          targetImpressions: Number(r.target_impressions || 1000),
-          costPerImpression: Number(r.cpm_bid || 20) / 1000,
-          costPerClick: Number(r.cpc_bid || 15),
-          cpmBid: Number(r.cpm_bid || 20),
-          cpcBid: Number(r.cpc_bid || 15),
-          dailyBudget: Number(r.daily_budget || 100),
-          durationDays: Number(r.duration_days || 7),
-          currentImpressions: Number(r.current_impressions || 0),
-          currentClicks: Number(r.current_clicks || 0),
-          totalSpent: Number(r.total_spent || 0),
-          status: r.status || 'active',
-          rejectionReason: r.rejection_reason || undefined,
-          createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
-          expiresAt: r.expires_at ? new Date(r.expires_at).toISOString() : new Date(Date.now() + 7 * 86400000).toISOString(),
-          ctaText: r.cta_text || 'Learn More'
-        }))
-        .filter((ad: any) => {
-          const notExpired = !ad.expiresAt || new Date(ad.expiresAt).getTime() > now;
-          const underQuota = ad.currentImpressions < ad.targetImpressions;
-          return notExpired && underQuota;
-        });
-
-      activeAds.sort((a: any, b: any) => {
-        const weightA = (a.cpmBid || 20) * 2 + (a.cpcBid || 15) * 5;
-        const weightB = (b.cpmBid || 20) * 2 + (b.cpcBid || 15) * 5;
-        return weightB - weightA;
-      });
-
-      return res.json({ success: true, ads: activeAds });
+    const candidates = (dbRes.rows || []).map(mapCustomAdRow);
+    const activeAds: CustomAdCampaign[] = [];
+    for (const ad of candidates) {
+      const refreshed = await refreshAdAvailability(ad);
+      if (refreshed.status === 'active') activeAds.push(refreshed);
     }
+    return res.json({ success: true, ads: weightedAdOrder(activeAds) });
   } catch (err) {
     console.warn('[/api/ads/active] DB read failed, falling back to memory:', err);
   }
 
-  // Fallback to in-memory if DB is unavailable
-  const activeAds = customAdCampaigns.filter((ad) => {
-    const notExpired = !ad.expiresAt || new Date(ad.expiresAt).getTime() > now;
-    const underQuota = ad.currentImpressions < ad.targetImpressions;
-    return ad.status === 'active' && notExpired && underQuota;
-  });
-
-  activeAds.sort((a, b) => {
-    const weightA = (a.cpmBid || 20) * 2 + (a.cpcBid || 15) * 5;
-    const weightB = (b.cpmBid || 20) * 2 + (b.cpcBid || 15) * 5;
-    return weightB - weightA;
-  });
-
-  return res.json({ success: true, ads: activeAds });
+  const candidates = customAdCampaigns.filter((a) => a.status === 'active' || a.status === 'paused');
+  const activeAds: CustomAdCampaign[] = [];
+  for (const ad of candidates) {
+    const refreshed = await refreshAdAvailability(ad);
+    if (refreshed.status === 'active') activeAds.push(refreshed);
+  }
+  return res.json({ success: true, ads: weightedAdOrder(activeAds) });
 });
 
 // 2. Track impression & automated wallet deduction per impression
@@ -6649,55 +6922,21 @@ app.post('/api/ads/track-impression', async (req, res) => {
     const { adId } = req.body;
     if (!adId) return res.status(400).json({ error: 'adId is required' });
 
-    let ad = customAdCampaigns.find((a) => a.id === adId);
-    if (!ad) {
-      const dbLookup = await query('SELECT * FROM core_custom_ads WHERE id = $1', [adId]).catch(() => ({ rows: [] }));
-      if (dbLookup.rows.length > 0) {
-        const r = dbLookup.rows[0];
-        ad = {
-          id: r.id,
-          userId: r.user_id,
-          userName: r.user_name || 'Advertiser',
-          title: r.title,
-          description: r.description || '',
-          targetUrl: r.target_url,
-          mediaType: r.media_type || 'image',
-          mediaUrl: r.media_url,
-          targetAudience: r.target_audience || 'all',
-          targetImpressions: Number(r.target_impressions) || 1000,
-          dailyBudget: Number(r.daily_budget) || 100,
-          cpmBid: Number(r.cpm_bid) || 20,
-          cpcBid: Number(r.cpc_bid) || 15,
-          durationDays: Number(r.duration_days) || 7,
-          currentImpressions: Number(r.current_impressions) || 0,
-          currentClicks: Number(r.current_clicks) || 0,
-          totalSpent: Number(r.total_spent) || 0,
-          status: r.status || 'active',
-          rejectionReason: r.rejection_reason,
-          createdAt: r.created_at,
-          expiresAt: r.expires_at,
-          ctaText: r.cta_text || 'Learn More'
-        };
-        customAdCampaigns.push(ad);
-      }
-    }
+    const ad = await loadAdById(String(adId));
+    if (!ad) return res.status(404).json({ success: false, error: 'Ad not found' });
 
-    const costPerImp = ad ? (ad.costPerImpression || (ad.cpmBid ? ad.cpmBid / 1000 : 0.02)) : 0.02;
-    if (ad) {
-      ad.currentImpressions += 1;
-      ad.totalSpent = Number((ad.totalSpent + costPerImp).toFixed(4));
-    }
+    const cost = Number(ad.costPerImpression || Number(ad.cpmBid || 20) / 1000);
+    const result = await chargeAdEvent(ad, cost, 'impression');
 
-    // Atomically persist impression count in PostgreSQL
-    await query(
-      `UPDATE core_custom_ads 
-       SET current_impressions = COALESCE(current_impressions, 0) + 1,
-           total_spent = COALESCE(total_spent, 0) + $1
-       WHERE id = $2`,
-      [costPerImp, adId]
-    ).catch(() => {});
-
-    return res.json({ success: true, impressions: ad?.currentImpressions || 1, status: ad?.status || 'active' });
+    return res.json({
+      success: result.ok,
+      charged: result.ok,
+      reason: result.reason,
+      paused: result.ad.status === 'paused',
+      pausedReason: result.ad.pausedReason,
+      impressions: result.ad.currentImpressions,
+      status: result.ad.status
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -6709,55 +6948,22 @@ app.post('/api/ads/track-click', async (req, res) => {
     const { adId } = req.body;
     if (!adId) return res.status(400).json({ error: 'adId is required' });
 
-    let ad = customAdCampaigns.find((a) => a.id === adId);
-    if (!ad) {
-      const dbLookup = await query('SELECT * FROM core_custom_ads WHERE id = $1', [adId]).catch(() => ({ rows: [] }));
-      if (dbLookup.rows.length > 0) {
-        const r = dbLookup.rows[0];
-        ad = {
-          id: r.id,
-          userId: r.user_id,
-          userName: r.user_name || 'Advertiser',
-          title: r.title,
-          description: r.description || '',
-          targetUrl: r.target_url,
-          mediaType: r.media_type || 'image',
-          mediaUrl: r.media_url,
-          targetAudience: r.target_audience || 'all',
-          targetImpressions: Number(r.target_impressions) || 1000,
-          dailyBudget: Number(r.daily_budget) || 100,
-          cpmBid: Number(r.cpm_bid) || 20,
-          cpcBid: Number(r.cpc_bid) || 15,
-          durationDays: Number(r.duration_days) || 7,
-          currentImpressions: Number(r.current_impressions) || 0,
-          currentClicks: Number(r.current_clicks) || 0,
-          totalSpent: Number(r.total_spent) || 0,
-          status: r.status || 'active',
-          rejectionReason: r.rejection_reason,
-          createdAt: r.created_at,
-          expiresAt: r.expires_at,
-          ctaText: r.cta_text || 'Learn More'
-        };
-        customAdCampaigns.push(ad);
-      }
-    }
+    const ad = await loadAdById(String(adId));
+    if (!ad) return res.status(404).json({ success: false, error: 'Ad not found' });
 
-    const clickCost = ad ? (ad.costPerClick || ad.cpcBid || 15) : 15;
-    if (ad) {
-      ad.currentClicks += 1;
-      ad.totalSpent = Number((ad.totalSpent + clickCost).toFixed(4));
-    }
+    const cost = Number(ad.costPerClick || ad.cpcBid || 15);
+    const result = await chargeAdEvent(ad, cost, 'click');
 
-    // Atomically persist click count in PostgreSQL
-    await query(
-      `UPDATE core_custom_ads 
-       SET current_clicks = COALESCE(current_clicks, 0) + 1,
-           total_spent = COALESCE(total_spent, 0) + $1
-       WHERE id = $2`,
-      [clickCost, adId]
-    ).catch(() => {});
-
-    return res.json({ success: true, clicks: ad?.currentClicks || 1, targetUrl: ad?.targetUrl || 'https://benix.space' });
+    return res.json({
+      success: result.ok,
+      charged: result.ok,
+      reason: result.reason,
+      paused: result.ad.status === 'paused',
+      pausedReason: result.ad.pausedReason,
+      clicks: result.ad.currentClicks,
+      targetUrl: result.ad.targetUrl || 'https://benix.space',
+      status: result.ad.status
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -6846,6 +7052,8 @@ app.post('/api/ads/submit', authenticateToken, async (req: AuthenticatedRequest,
       targetQuota
     } = req.body;
 
+    await ensureAdsSchema();
+
     if (!title || !description || !targetUrl || !mediaUrl) {
       return res.status(400).json({ error: 'Title, description, target URL, and banner image/video are required.' });
     }
@@ -6854,24 +7062,31 @@ app.post('/api/ads/submit', authenticateToken, async (req: AuthenticatedRequest,
     const numDays = Math.max(1, Number(durationDays) || 7);
     const numCpm = Math.max(10, Number(cpmBid) || 20);
     const numCpc = Math.max(5, Number(cpcBid) || 15);
+    const totalBudget = numBudget * numDays;
     const firstDayDeposit = numBudget;
 
-    // Check user's wallet balance
+    // The advertiser must be able to cover the full campaign budget up front.
+    // Only the first day is deducted immediately; later days are pay-as-you-go.
     const wallet = await WalletService.getOrCreateWallet(req.user!.id);
-    if (Number(wallet.balance) < firstDayDeposit) {
+    const walletBalance = Number(wallet.balance || 0);
+    if (walletBalance < totalBudget) {
+      const shortfall = totalBudget - walletBalance;
       return res.status(400).json({
         error: 'INSUFFICIENT_FUNDS',
-        message: `Insufficient wallet balance. Launching this ad requires at least 1 day budget of ${firstDayDeposit.toLocaleString()} RWF. Your balance is ${Number(wallet.balance).toLocaleString()} RWF.`
+        message: `Insufficient wallet balance. This campaign needs a total budget of ${totalBudget.toLocaleString()} RWF (${numBudget.toLocaleString()} RWF/day × ${numDays} days). Your balance is ${walletBalance.toLocaleString()} RWF. Please deposit at least ${shortfall.toLocaleString()} RWF more before launching.`,
+        requiredBudget: totalBudget,
+        walletBalance,
+        shortfall
       });
     }
 
-    // Debit initial day budget from central wallet
+    // Deduct the first day's budget now. Remaining days are charged as impressions/clicks are delivered.
     const debitRes = await WalletService.debit(
       req.user!.id,
       firstDayDeposit,
       'ads',
       'ad_campaign_deposit',
-      `Launch Ad Campaign: "${title}" (${numDays} days, ${numBudget.toLocaleString()} RWF/day)`,
+      `Launch Ad Campaign (Day 1): "${title}" (${numDays} days, ${numBudget.toLocaleString()} RWF/day)`,
       `tx_ad_start_${Date.now()}`
     );
 
@@ -6881,6 +7096,7 @@ app.post('/api/ads/submit', authenticateToken, async (req: AuthenticatedRequest,
 
     const expiresAt = new Date(Date.now() + numDays * 86400000).toISOString();
     const adId = `ad-${Date.now()}`;
+    const todayKigali = getKigaliDateString();
 
     const newAd: CustomAdCampaign = {
       id: adId,
@@ -6899,9 +7115,14 @@ app.post('/api/ads/submit', authenticateToken, async (req: AuthenticatedRequest,
       cpcBid: numCpc,
       dailyBudget: numBudget,
       durationDays: numDays,
+      totalBudget,
+      dailySpent: 0,
+      dailySpendDate: todayKigali,
+      prepaidDate: todayKigali,
+      pausedReason: null,
       currentImpressions: 0,
       currentClicks: 0,
-      totalSpent: firstDayDeposit,
+      totalSpent: 0,
       status: 'active',
       createdAt: new Date().toISOString(),
       expiresAt
@@ -6912,8 +7133,8 @@ app.post('/api/ads/submit', authenticateToken, async (req: AuthenticatedRequest,
     // Persist in PostgreSQL
     query(
       `INSERT INTO core_custom_ads 
-       (id, user_id, user_name, title, description, target_url, media_type, media_url, target_audience, target_impressions, daily_budget, cpm_bid, cpc_bid, duration_days, current_impressions, current_clicks, total_spent, status, created_at, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 0, 0, $15, 'active', CURRENT_TIMESTAMP, $16)`,
+       (id, user_id, user_name, title, description, target_url, media_type, media_url, target_audience, target_impressions, daily_budget, cpm_bid, cpc_bid, duration_days, total_budget, daily_spent, daily_spend_date, prepaid_date, paused_reason, current_impressions, current_clicks, total_spent, status, created_at, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 0, $16, $17, NULL, 0, 0, 0, 'active', CURRENT_TIMESTAMP, $18)`,
       [
         adId,
         newAd.userId,
@@ -6929,7 +7150,9 @@ app.post('/api/ads/submit', authenticateToken, async (req: AuthenticatedRequest,
         newAd.cpmBid,
         newAd.cpcBid,
         newAd.durationDays,
-        firstDayDeposit,
+        totalBudget,
+        todayKigali,
+        todayKigali,
         new Date(expiresAt)
       ]
     ).catch(() => {});
@@ -6949,7 +7172,9 @@ app.post('/api/ads/submit', authenticateToken, async (req: AuthenticatedRequest,
       success: true,
       campaign: newAd,
       newBalance: debitRes.newBalance,
-      message: '🎉 Campaign launched successfully! Your ad is now active across all BenixSpace placements.'
+      totalBudget,
+      dailyBudget: numBudget,
+      message: `🎉 Campaign launched! First day budget (${numBudget.toLocaleString()} RWF) deducted. Remaining days are billed as your ad is delivered; daily budget caps pause the campaign until midnight and resume automatically.`
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to submit ad campaign.' });
@@ -10251,14 +10476,31 @@ app.get('/api/admin/overview', authenticateToken, requireAdminRole, async (req, 
 // Admin Users List
 app.get('/api/admin/users', authenticateToken, requireAdminRole, async (req, res) => {
   try {
+    // Ensure the columns and wallet tables used below exist on older deployments.
+    await Promise.all([
+      query("ALTER TABLE core_users ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(50) DEFAULT 'en'").catch(() => ({})),
+      query('ALTER TABLE core_users ADD COLUMN IF NOT EXISTS referral_code VARCHAR(100)').catch(() => ({})),
+      query('ALTER TABLE core_users ADD COLUMN IF NOT EXISTS is_verified BOOLEAN DEFAULT false').catch(() => ({})),
+      query('ALTER TABLE core_users ADD COLUMN IF NOT EXISTS phone VARCHAR(50)').catch(() => ({})),
+      query('ALTER TABLE core_users ADD COLUMN IF NOT EXISTS channel_name VARCHAR(255)').catch(() => ({})),
+      query('ALTER TABLE core_users ADD COLUMN IF NOT EXISTS avatar_url TEXT').catch(() => ({})),
+      query('ALTER TABLE core_users ADD COLUMN IF NOT EXISTS is_suspended BOOLEAN DEFAULT false').catch(() => ({})),
+      query("ALTER TABLE core_users ADD COLUMN IF NOT EXISTS monetization_status VARCHAR(32) DEFAULT 'auto'").catch(() => ({})),
+      WalletService.getOrCreateWallet(req.user!.id).catch(() => ({}))
+    ]);
+
     const result = await query(
-      `SELECT u.id, u.email, u.name, u.role, u.phone, u.preferred_language, u.referral_code, 
-              u.is_verified, u.created_at, w.balance as wallet_balance
+      `SELECT u.id, u.email, u.name, u.role, u.phone, u.preferred_language, u.referral_code,
+              u.is_verified, u.created_at, u.channel_name, u.avatar_url,
+              COALESCE(u.is_suspended, false) as is_suspended,
+              COALESCE(u.monetization_status, 'auto') as monetization_status,
+              COALESCE(w.balance, 0) as wallet_balance,
+              COALESCE(w.total_earnings, 0) as total_earnings
        FROM core_users u
        LEFT JOIN core_wallets w ON u.id = w.user_id
        ORDER BY u.created_at DESC`
     );
-    return res.json({ users: result.rows });
+    return res.json({ success: true, users: result.rows });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -11465,8 +11707,20 @@ app.get('/api/admin/users/:id/details', authenticateToken, requireAdminRole, asy
   try {
     const { id } = req.params;
 
+    // Older deployments may be missing some user/wallet columns or tables.
+    await Promise.all([
+      query("ALTER TABLE core_users ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(50) DEFAULT 'en'").catch(() => ({})),
+      query('ALTER TABLE core_users ADD COLUMN IF NOT EXISTS is_verified BOOLEAN DEFAULT false').catch(() => ({})),
+      query('ALTER TABLE core_users ADD COLUMN IF NOT EXISTS phone VARCHAR(50)').catch(() => ({})),
+      query('ALTER TABLE core_users ADD COLUMN IF NOT EXISTS is_suspended BOOLEAN DEFAULT false').catch(() => ({})),
+      query("ALTER TABLE core_users ADD COLUMN IF NOT EXISTS monetization_status VARCHAR(32) DEFAULT 'auto'").catch(() => ({})),
+      WalletService.getOrCreateWallet(String(id)).catch(() => ({}))
+    ]);
+
     const userRes = await query(`
       SELECT u.id, u.email, u.name, u.role, u.phone, u.preferred_language, u.is_verified, u.created_at,
+             COALESCE(u.is_suspended, false) as is_suspended,
+             COALESCE(u.monetization_status, 'auto') as monetization_status,
              w.balance as wallet_balance, w.bonus_balance, w.pending_balance, w.currency,
              w.total_earnings, w.total_withdrawn, w.total_bonus_received
       FROM core_users u
@@ -11486,17 +11740,33 @@ app.get('/api/admin/users/:id/details', authenticateToken, requireAdminRole, asy
       FROM core_wallet_transactions
       WHERE user_id = $1
       ORDER BY created_at DESC
-      LIMIT 100
+      LIMIT 500
     `, [id]).catch(() => ({ rows: [] }));
 
-    // Get user Flutterwave deposits history
-    const depRes = await query(`
+    // Get user Flutterwave + manual deposit history
+    const flutterwaveDeposits = await query(`
       SELECT tx_ref, currency, original_amount, converted_rwf, status, flw_ref, admin_note, created_at
       FROM pending_flutterwave_deposits
       WHERE user_id = $1
       ORDER BY created_at DESC
       LIMIT 100
     `, [id]).catch(() => ({ rows: [] }));
+
+    const manualDeposits = await ensureDepositTables().then(() => query(`
+      SELECT transaction_reference as tx_ref, currency, amount as original_amount, amount as converted_rwf,
+             status, NULL as flw_ref, COALESCE(rejection_reason, admin_notes, notes) as admin_note,
+             payment_method, sender_phone, proof_image_url, created_at
+      FROM wallet_manual_deposits
+      WHERE user_id = $1
+      ORDER BY created_at DESC
+      LIMIT 100
+    `, [id])).catch(() => ({ rows: [] }));
+
+    const depRes = {
+      rows: [...(manualDeposits.rows || []), ...(flutterwaveDeposits.rows || [])].sort(
+        (a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      )
+    };
 
     // Get user monetization record
     const monRes = await query(`
@@ -11588,6 +11858,119 @@ app.post('/api/admin/users/:id/adjust-wallet', authenticateToken, requireAdminRo
   }
 });
 
+// Admin: Disapprove / reverse a suspicious wallet transaction
+// Credits are clawed back from the wallet; debits are refunded. The original ledger
+// entry is kept (status = 'rejected') and a linked reversal entry is written.
+app.post('/api/admin/transactions/:id/reject', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
+  try {
+    const identifier = String(req.params.id);
+    const { reason } = req.body || {};
+    const finalReason = String(reason || '').trim() || 'Disapproved by Administrator as suspicious';
+
+    await WalletService.getOrCreateWallet(req.user!.id).catch(() => ({}));
+
+    const txRes = await query(
+      `SELECT * FROM core_wallet_transactions
+       WHERE id = $1 OR reference = $1
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [identifier]
+    );
+    if (!txRes.rowCount) {
+      return res.status(404).json({ error: 'Transaction not found.' });
+    }
+
+    const tx = txRes.rows[0];
+    const currentStatus = String(tx.status || '').toLowerCase();
+    if (currentStatus === 'rejected' || currentStatus === 'reversed') {
+      return res.status(400).json({ error: 'This transaction has already been disapproved.' });
+    }
+    if (String(tx.type || '').toLowerCase() === 'admin_transaction_reversal') {
+      return res.status(400).json({ error: 'Reversal transactions cannot be disapproved.' });
+    }
+
+    const amount = Math.abs(Number(tx.amount || 0));
+    if (!amount) {
+      return res.status(400).json({ error: 'Transaction has an invalid amount.' });
+    }
+
+    const isCredit = Number(tx.amount) > 0;
+    let reversal: any;
+    try {
+      if (isCredit) {
+        reversal = await WalletService.debit(
+          tx.user_id,
+          amount,
+          'admin',
+          'admin_transaction_reversal',
+          `Disapproved transaction ${tx.reference || tx.id}: ${finalReason}`,
+          `tx_rev_${tx.id}_${Date.now()}`,
+          { originalTransactionId: tx.id, originalType: tx.type, reason: finalReason, adminId: req.user?.id || null }
+        );
+      } else {
+        reversal = await WalletService.credit(
+          tx.user_id,
+          amount,
+          'admin',
+          'admin_transaction_reversal',
+          `Refund for disapproved transaction ${tx.reference || tx.id}: ${finalReason}`,
+          `tx_rev_${tx.id}_${Date.now()}`,
+          { originalTransactionId: tx.id, originalType: tx.type, reason: finalReason, adminId: req.user?.id || null }
+        );
+      }
+    } catch (revErr: any) {
+      return res.status(400).json({
+        error: `Could not reverse funds for this transaction: ${revErr.message || 'wallet balance may already be spent'}`
+      });
+    }
+
+    let meta: any = {};
+    try {
+      meta = typeof tx.metadata === 'string' ? JSON.parse(tx.metadata) : (tx.metadata || {});
+    } catch {
+      meta = {};
+    }
+    meta.disapproved = {
+      reason: finalReason,
+      disapprovedBy: req.user?.id || null,
+      disapprovedAt: new Date().toISOString(),
+      reversalTransactionId: reversal?.transactionId || null
+    };
+
+    await query(
+      `UPDATE core_wallet_transactions SET status = 'rejected', metadata = $1 WHERE id = $2`,
+      [JSON.stringify(meta), tx.id]
+    );
+
+    // Keep linked deposit records consistent with the rejection
+    const ref = String(tx.reference || '');
+    if (ref) {
+      await ensureDepositTables();
+      await query(
+        `UPDATE wallet_manual_deposits
+         SET status = 'rejected', rejection_reason = $1
+         WHERE transaction_reference = $2 OR id = $2`,
+        [finalReason, ref]
+      ).catch(() => {});
+      await query(
+        `UPDATE pending_flutterwave_deposits
+         SET status = 'rejected', admin_note = $1
+         WHERE tx_ref = $2 OR tx_ref = $3`,
+        [finalReason, ref, ref.replace(/^tx_dep_appr_/, '')]
+      ).catch(() => {});
+    }
+
+    return res.json({
+      success: true,
+      message: `Transaction disapproved. ${isCredit ? 'Amount deducted from' : 'Amount refunded to'} user wallet.`,
+      newBalance: reversal?.newBalance ?? reversal?.totalBalance ?? null,
+      reversalTransactionId: reversal?.transactionId || null
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to disapprove transaction.' });
+  }
+});
+
 // Admin User Status Toggle (Suspend / Activate)
 app.patch('/api/admin/users/:id/status', authenticateToken, requireAdminRole, async (req, res) => {
   try {
@@ -11639,72 +12022,145 @@ app.delete('/api/admin/users/:id', authenticateToken, requireAdminRole, async (r
 });
 
 // --- Admin Deposit Management ---
+async function ensureDepositTables(): Promise<void> {
+  await query(`
+    CREATE TABLE IF NOT EXISTS pending_flutterwave_deposits (
+      tx_ref VARCHAR(100) PRIMARY KEY,
+      user_id VARCHAR(100) NOT NULL,
+      currency VARCHAR(10) NOT NULL,
+      original_amount NUMERIC(12,2) NOT NULL,
+      converted_rwf NUMERIC(12,2) NOT NULL,
+      status VARCHAR(30) DEFAULT 'pending',
+      flw_ref VARCHAR(100),
+      admin_note TEXT,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS wallet_manual_deposits (
+      id VARCHAR(255) PRIMARY KEY,
+      user_id VARCHAR(255) NOT NULL,
+      user_email VARCHAR(255),
+      user_name VARCHAR(255),
+      amount NUMERIC(15,2) NOT NULL,
+      currency VARCHAR(10) DEFAULT 'RWF',
+      payment_method VARCHAR(50) DEFAULT 'MTN_MOMO',
+      sender_phone VARCHAR(50),
+      transaction_reference VARCHAR(255),
+      proof_image_url TEXT,
+      notes TEXT,
+      status VARCHAR(50) DEFAULT 'pending',
+      admin_id VARCHAR(255),
+      admin_notes TEXT,
+      rejection_reason TEXT,
+      approved_at TIMESTAMP WITH TIME ZONE,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+    ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS proof_image_url TEXT;
+    ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS notes TEXT;
+    ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS admin_notes TEXT;
+    ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS rejection_reason TEXT;
+    ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS admin_id VARCHAR(255);
+    ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP WITH TIME ZONE;
+    ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP;
+    ALTER TABLE pending_flutterwave_deposits ADD COLUMN IF NOT EXISTS admin_note TEXT;
+    ALTER TABLE pending_flutterwave_deposits ADD COLUMN IF NOT EXISTS flw_ref VARCHAR(100);
+  `).catch(() => {});
+}
+
 app.get('/api/admin/deposits', authenticateToken, requireAdminRole, async (req, res) => {
   try {
-    await query(`
-      CREATE TABLE IF NOT EXISTS pending_flutterwave_deposits (
-        tx_ref VARCHAR(100) PRIMARY KEY,
-        user_id VARCHAR(100) NOT NULL,
-        currency VARCHAR(10) NOT NULL,
-        original_amount NUMERIC(12,2) NOT NULL,
-        converted_rwf NUMERIC(12,2) NOT NULL,
-        status VARCHAR(30) DEFAULT 'pending',
-        flw_ref VARCHAR(100),
-        admin_note TEXT,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-      );
-    `).catch(() => {});
+    await ensureDepositTables();
 
-    const resDb = await query(`
-      SELECT 
-        id::text as id,
-        transaction_reference as tx_ref,
-        user_id,
-        currency,
-        amount as original_amount,
-        amount as converted_rwf,
-        amount,
-        status,
-        sender_phone as user_phone,
-        user_name,
-        user_email,
-        payment_method,
-        proof_image_url,
-        notes as admin_note,
-        created_at
-      FROM wallet_manual_deposits
-      UNION ALL
-      SELECT 
-        tx_ref as id,
-        tx_ref,
+    const manualRes = await query(`
+      SELECT
+        m.id::text as id,
+        COALESCE(m.transaction_reference, m.id::text) as tx_ref,
+        m.user_id,
+        m.currency,
+        m.amount as original_amount,
+        m.amount as converted_rwf,
+        m.amount,
+        m.status,
+        COALESCE(m.sender_phone, u.phone, '') as user_phone,
+        COALESCE(m.user_name, u.name, 'Unknown') as user_name,
+        COALESCE(m.user_email, u.email, '') as user_email,
+        m.payment_method,
+        m.payment_method as provider,
+        m.proof_image_url,
+        COALESCE(m.rejection_reason, m.admin_notes, m.notes) as admin_note,
+        m.created_at
+      FROM wallet_manual_deposits m
+      LEFT JOIN core_users u ON m.user_id = u.id
+      ORDER BY m.created_at DESC
+      LIMIT 100
+    `).catch(() => ({ rows: [] }));
+
+    const flutterwaveRes = await query(`
+      SELECT
+        d.tx_ref as id,
+        d.tx_ref,
         d.user_id,
-        currency,
-        original_amount,
-        converted_rwf,
-        COALESCE(converted_rwf, original_amount, 0)::numeric as amount,
-        status,
+        d.currency,
+        d.original_amount,
+        d.converted_rwf,
+        COALESCE(d.converted_rwf, d.original_amount, 0)::numeric as amount,
+        d.status,
         u.phone as user_phone,
         u.name as user_name,
         u.email as user_email,
         'FLUTTERWAVE' as payment_method,
+        'FLUTTERWAVE' as provider,
         NULL as proof_image_url,
-        admin_note,
+        d.admin_note,
         d.created_at
       FROM pending_flutterwave_deposits d
       LEFT JOIN core_users u ON d.user_id = u.id
-      ORDER BY created_at DESC
+      ORDER BY d.created_at DESC
       LIMIT 100
-    `).catch(() => query('SELECT * FROM pending_flutterwave_deposits ORDER BY created_at DESC LIMIT 50'));
+    `).catch(() => ({ rows: [] }));
 
-    return res.json({ deposits: resDb.rows });
+    const deposits = [...(manualRes.rows || []), ...(flutterwaveRes.rows || [])]
+      .sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+      .slice(0, 100);
+
+    return res.json({ success: true, deposits });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
 });
 
+async function reverseApprovedDeposit(userId: string, amount: number, references: string[], reason: string): Promise<void> {
+  if (!amount || amount <= 0) return;
+  const refs = (references || []).filter(Boolean).map(String);
+  if (refs.length === 0) return;
+  const txRes = await query(
+    `SELECT * FROM core_wallet_transactions
+     WHERE user_id = $1 AND amount > 0 AND LOWER(status) NOT IN ('rejected', 'reversed')
+       AND (reference = ANY($2::text[]) OR metadata->>'depositId' = ANY($2::text[]))
+     ORDER BY created_at DESC LIMIT 1`,
+    [userId, refs]
+  ).catch(() => ({ rowCount: 0, rows: [] as any[] }));
+  if (!txRes.rowCount) return;
+  const tx = txRes.rows[0];
+  await WalletService.debit(
+    userId,
+    Math.min(Number(tx.amount), amount),
+    'admin',
+    'deposit_rejection_reversal',
+    `Disapproved deposit ${references[0]}: ${reason}`,
+    `tx_dep_rev_${Date.now()}`,
+    { originalTransactionId: tx.id, reason }
+  );
+  await query(
+    `UPDATE core_wallet_transactions SET status = 'rejected', metadata = COALESCE(metadata, '{}'::jsonb) || $1::jsonb WHERE id = $2`,
+    [JSON.stringify({ disapproved: { reason, at: new Date().toISOString() } }), tx.id]
+  ).catch(() => {});
+}
+
 app.post('/api/admin/deposits/:txRef/approve', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
   try {
     const { txRef } = req.params;
+    await ensureDepositTables();
 
     // 1. Check wallet_manual_deposits first
     const manualRes = await query(
@@ -11714,7 +12170,7 @@ app.post('/api/admin/deposits/:txRef/approve', authenticateToken, requireAdminRo
 
     if (manualRes.rowCount > 0) {
       const deposit = manualRes.rows[0];
-      if (deposit.status === 'approved') {
+      if (String(deposit.status || '').toLowerCase() === 'approved') {
         return res.status(400).json({ error: 'Deposit is already marked as approved.' });
       }
 
@@ -11730,7 +12186,7 @@ app.post('/api/admin/deposits/:txRef/approve', authenticateToken, requireAdminRo
       );
 
       await query(
-        `UPDATE wallet_manual_deposits 
+        `UPDATE wallet_manual_deposits
          SET status = 'approved', admin_id = $1, approved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
          WHERE id = $2`,
         [req.user?.id, deposit.id]
@@ -11763,7 +12219,7 @@ app.post('/api/admin/deposits/:txRef/approve', authenticateToken, requireAdminRo
     }
 
     const deposit = depRes.rows[0];
-    if (deposit.status === 'completed') {
+    if (String(deposit.status || '').toLowerCase() === 'completed') {
       return res.status(400).json({ error: 'Deposit is already marked as completed.' });
     }
 
@@ -11796,19 +12252,41 @@ app.post('/api/admin/deposits/:txRef/approve', authenticateToken, requireAdminRo
 app.post('/api/admin/deposits/:txRef/reject', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
   try {
     const { txRef } = req.params;
-    const { note, reason } = req.body;
-    const finalReason = reason || note || 'Disapproved by Administrator';
+    const { note, reason } = req.body || {};
+    const finalReason = String(reason || note || '').trim() || 'Disapproved by Administrator';
+    await ensureDepositTables();
 
     // 1. Check wallet_manual_deposits
     const manualRes = await query(
-      'SELECT id, user_id, amount FROM wallet_manual_deposits WHERE transaction_reference = $1 OR id = $1',
+      'SELECT * FROM wallet_manual_deposits WHERE transaction_reference = $1 OR id = $1',
       [txRef]
     );
     if (manualRes.rowCount > 0) {
       const deposit = manualRes.rows[0];
+      const currentStatus = String(deposit.status || '').toLowerCase();
+      if (currentStatus === 'rejected') {
+        return res.status(400).json({ error: 'Deposit is already rejected.' });
+      }
+
+      if (currentStatus === 'approved') {
+        try {
+          await reverseApprovedDeposit(
+            deposit.user_id,
+            Number(deposit.amount || 0),
+            [deposit.transaction_reference, String(deposit.id)],
+            finalReason
+          );
+        } catch (revErr: any) {
+          return res.status(400).json({
+            error: `Deposit was already credited and could not be reversed automatically: ${revErr.message}. You can deduct it from the user's wallet in Users & Wallets.`
+          });
+        }
+      }
+
       await query(
-        `UPDATE wallet_manual_deposits 
-         SET status = 'rejected', admin_id = $1, rejection_reason = $2, updated_at = CURRENT_TIMESTAMP
+        `UPDATE wallet_manual_deposits
+         SET status = 'rejected', admin_id = $1, rejection_reason = $2,
+             admin_notes = $2, updated_at = CURRENT_TIMESTAMP
          WHERE id = $3`,
         [req.user?.id, finalReason, deposit.id]
       );
@@ -11830,10 +12308,48 @@ app.post('/api/admin/deposits/:txRef/reject', authenticateToken, requireAdminRol
     }
 
     // 2. Check pending_flutterwave_deposits
+    const depRes = await query('SELECT * FROM pending_flutterwave_deposits WHERE tx_ref = $1', [txRef]);
+    if (depRes.rowCount === 0) {
+      return res.status(404).json({ error: 'Deposit record not found.' });
+    }
+
+    const deposit = depRes.rows[0];
+    const status = String(deposit.status || '').toLowerCase();
+    if (status === 'rejected') {
+      return res.status(400).json({ error: 'Deposit is already rejected.' });
+    }
+    if (status === 'completed') {
+      try {
+        await reverseApprovedDeposit(
+          deposit.user_id,
+          Number(deposit.converted_rwf || deposit.original_amount || 0),
+          [`tx_dep_appr_${txRef}`, txRef],
+          finalReason
+        );
+      } catch (revErr: any) {
+        return res.status(400).json({
+          error: `Deposit was already credited and could not be reversed automatically: ${revErr.message}. You can deduct it from the user's wallet in Users & Wallets.`
+        });
+      }
+    }
+
     await query(
       "UPDATE pending_flutterwave_deposits SET status = 'rejected', admin_note = $1 WHERE tx_ref = $2",
       [finalReason, txRef]
     );
+
+    try {
+      await query(
+        `INSERT INTO core_notifications (id, user_id, type, title, message, is_read)
+         VALUES ($1, $2, 'deposit_rejected', $3, $4, false)`,
+        [
+          'notif-' + crypto.randomUUID(),
+          deposit.user_id,
+          'Deposit Verification Notice',
+          `Your deposit of ${Number(deposit.converted_rwf || deposit.original_amount || 0).toLocaleString()} RWF was rejected: ${finalReason}`
+        ]
+      );
+    } catch {}
 
     return res.json({ success: true, message: 'Deposit marked as rejected.' });
   } catch (err: any) {

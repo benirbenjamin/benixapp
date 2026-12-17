@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ProjectCard3D } from '../components/projects/ProjectCard3D';
 import { SeoHead } from '../components/common/SeoHead';
-import { AdSenseUnit } from '../components/common/AdSenseUnit';
+import { SmartAdSlot } from '../components/ads/SmartAdSlot';
 import { fetchProjects } from '../services/api';
 import { trackPageView } from '../analytics/tracker';
 import { Project } from '../types';
@@ -181,7 +181,7 @@ export const ProjectsPage: React.FC = () => {
                     {/* In-Feed Ad Unit every 3 project cards */}
                     {index % 3 === 2 && index !== filteredProjects.length - 1 && (
                       <div className="glass-card rounded-3xl p-4 border border-slate-200/80 flex items-center justify-center col-span-1 md:col-span-2 lg:col-span-3 my-4">
-                        <AdSenseUnit format="fluid" layoutKey="-6t+ed+2i-1n-4x" className="w-full" />
+                        <SmartAdSlot format="fluid" layoutKey="-6t+ed+2i-1n-4x" className="w-full" theme="light" minHeight={90} maxHeight={250} label="Sponsored" />
                       </div>
                     )}
                   </React.Fragment>
@@ -190,7 +190,7 @@ export const ProjectsPage: React.FC = () => {
 
               {/* Bottom Scroll Banner Ad */}
               <div className="pt-8">
-                <AdSenseUnit className="w-full" />
+                <SmartAdSlot className="w-full" theme="light" minHeight={90} maxHeight={250} label="Sponsored" />
               </div>
             </>
           )}

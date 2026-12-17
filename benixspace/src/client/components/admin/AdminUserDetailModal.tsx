@@ -123,6 +123,85 @@ export const AdminUserDetailModal: React.FC<AdminUserDetailModalProps> = ({
     }
   };
 
+  const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+
+  const handleRejectTransaction = async (tx: any) => {
+    const input = window.prompt(
+      'Reason for disapproving this transaction (optional):',
+      'Suspicious / unverified transaction'
+    );
+    if (input === null) return;
+    const reason = input.trim();
+    const amt = Math.abs(Number(tx.amount || 0));
+    const direction = Number(tx.amount || 0) > 0 ? 'deduct' : 'refund';
+    if (
+      !window.confirm(
+        `Disapprove this transaction? This will ${direction} ${amt.toLocaleString()} RWF and mark the entry as rejected.`
+      )
+    ) {
+      return;
+    }
+
+    const key = tx.id || tx.reference;
+    setActionLoadingId(String(key));
+    setError(null);
+    setSuccess(null);
+    try {
+      const token = getAuthToken();
+      const res = await fetch(`/api/admin/transactions/${encodeURIComponent(String(key))}/reject`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ reason })
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(resData.error || 'Failed to disapprove transaction');
+      setSuccess(resData.message || 'Transaction disapproved successfully.');
+      await fetchUserDetails();
+      onUserUpdated();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  const handleRejectDeposit = async (dep: any) => {
+    const input = window.prompt(
+      'Reason for rejecting this deposit (optional):',
+      'Suspicious / unverified deposit'
+    );
+    if (input === null) return;
+    const reason = input.trim();
+    if (!window.confirm(`Reject deposit ${dep.tx_ref}?`)) return;
+
+    setActionLoadingId(String(dep.tx_ref));
+    setError(null);
+    setSuccess(null);
+    try {
+      const token = getAuthToken();
+      const res = await fetch(`/api/admin/deposits/${encodeURIComponent(String(dep.tx_ref))}/reject`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ reason })
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(resData.error || 'Failed to reject deposit');
+      setSuccess(resData.message || 'Deposit rejected successfully.');
+      await fetchUserDetails();
+      onUserUpdated();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
   const handleToggleSuspend = async () => {
     const isCurrentlySuspended = !!data?.user?.is_suspended;
     if (!window.confirm(`Are you sure you want to ${isCurrentlySuspended ? 'unsuspend' : 'suspend'} this account?`)) return;
@@ -420,14 +499,14 @@ export const AdminUserDetailModal: React.FC<AdminUserDetailModalProps> = ({
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            dep.status === 'completed'
+                            ['completed', 'approved'].includes(String(dep.status || '').toLowerCase())
                               ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                              : dep.status === 'pending'
+                              : String(dep.status || '').toLowerCase() === 'pending'
                               ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
                               : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
                           }`}
                         >
-                          {dep.status?.toUpperCase()}
+                          {(dep.status || 'unknown').toUpperCase()}
                         </span>
                       </div>
                       <div className="flex items-center justify-between">
@@ -437,13 +516,31 @@ export const AdminUserDetailModal: React.FC<AdminUserDetailModalProps> = ({
                         </span>
                       </div>
                       <div className="flex items-center justify-between text-slate-500 text-[11px]">
-                        <span>Original: {dep.original_amount} {dep.currency}</span>
+                        <span>Original: {dep.original_amount} {dep.currency}{dep.payment_method ? ` • ${dep.payment_method}` : ''}</span>
                         <span>{new Date(dep.created_at).toLocaleString()}</span>
                       </div>
                       {dep.flw_ref && (
                         <div className="text-[10px] text-slate-500 font-mono truncate">
                           Gateway Ref: {dep.flw_ref}
                         </div>
+                      )}
+                      {dep.admin_note && (
+                        <div className="text-[10px] text-slate-500">
+                          Note: {dep.admin_note}
+                        </div>
+                      )}
+                      {String(dep.status || '').toLowerCase() !== 'rejected' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRejectDeposit(dep);
+                          }}
+                          disabled={actionLoadingId === String(dep.tx_ref)}
+                          className="w-full py-1.5 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-800 text-rose-300 text-[10px] font-bold transition disabled:opacity-50"
+                        >
+                          {actionLoadingId === String(dep.tx_ref) ? 'Rejecting...' : 'Disapprove Deposit'}
+                        </button>
                       )}
                     </div>
                   ))}
@@ -473,15 +570,17 @@ export const AdminUserDetailModal: React.FC<AdminUserDetailModalProps> = ({
                         <th className="p-3">Description</th>
                         <th className="p-3">Amount</th>
                         <th className="p-3">Status</th>
+                        <th className="p-3 text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60 bg-[#0E1422]">
                       {filteredTxs.map((tx: any) => {
-                        const isCredit = !tx.type?.toLowerCase().includes('deduct') && 
-                                         !tx.type?.toLowerCase().includes('withdraw') && 
-                                         !tx.type?.toLowerCase().includes('fee') &&
-                                         !tx.type?.toLowerCase().includes('spent') &&
-                                         !tx.type?.toLowerCase().includes('transfer_out');
+                        const signedAmount = Number(tx.amount || 0);
+                        const isCredit = signedAmount > 0;
+                        const txStatus = String(tx.status || 'completed').toLowerCase();
+                        const isRejected = txStatus === 'rejected' || txStatus === 'reversed';
+                        const canReject =
+                          !isRejected && String(tx.type || '').toLowerCase() !== 'admin_transaction_reversal';
 
                         return (
                           <tr key={tx.id || tx.reference} className="hover:bg-slate-800/40 transition">
@@ -501,17 +600,34 @@ export const AdminUserDetailModal: React.FC<AdminUserDetailModalProps> = ({
                             </td>
                             <td className="p-3 font-bold whitespace-nowrap">
                               <span className={isCredit ? 'text-emerald-400' : 'text-rose-400'}>
-                                {isCredit ? '+' : '-'}{Number(tx.amount).toLocaleString()} {tx.currency || 'RWF'}
+                                {isCredit ? '+' : '-'}{Math.abs(signedAmount).toLocaleString()} {tx.currency || 'RWF'}
                               </span>
                             </td>
                             <td className="p-3">
                               <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                tx.status?.toLowerCase() === 'completed'
+                                isRejected
+                                  ? 'bg-rose-500/20 text-rose-400'
+                                  : txStatus === 'completed'
                                   ? 'bg-emerald-500/20 text-emerald-400'
                                   : 'bg-amber-500/20 text-amber-400'
                               }`}>
                                 {tx.status || 'completed'}
                               </span>
+                            </td>
+                            <td className="p-3 text-right">
+                              {canReject ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRejectTransaction(tx)}
+                                  disabled={actionLoadingId === String(tx.id || tx.reference)}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-800 text-rose-300 text-[10px] font-bold transition disabled:opacity-50"
+                                  title="Disapprove and reverse this transaction"
+                                >
+                                  {actionLoadingId === String(tx.id || tx.reference) ? '...' : 'Disapprove'}
+                                </button>
+                              ) : (
+                                <span className="text-[10px] text-slate-600">—</span>
+                              )}
                             </td>
                           </tr>
                         );

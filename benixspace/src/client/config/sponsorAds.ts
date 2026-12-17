@@ -58,12 +58,32 @@ export const DEFAULT_BANNER_ONLY_ADS: SponsorAdItem[] = DEFAULT_SPONSOR_ADS.map(
   videoUrl: undefined
 }));
 
+function adWeight(ad: any): number {
+  if (ad?.weight && Number(ad.weight) > 0) return Number(ad.weight);
+  const cpm = Number(ad?.cpmBid || 20);
+  const cpc = Number(ad?.cpcBid || 15);
+  const daily = Number(ad?.dailyBudget || 100);
+  return Math.max(1, cpm * 2 + cpc * 5 + daily / 100);
+}
+
+function pickWeightedAd(list: any[], seed: number = 0): any {
+  if (!list || list.length === 0) return null;
+  const weights = list.map(adWeight);
+  const total = weights.reduce((sum, w) => sum + w, 0);
+  let target = (((Math.abs(seed) * 9301 + 49297) % 233280) / 233280) * total;
+  for (let i = 0; i < list.length; i++) {
+    target -= weights[i];
+    if (target <= 0) return list[i];
+  }
+  return list[list.length - 1];
+}
+
 export const getEffectiveCustomAd = (
   customAds: any[],
   slotIndex: number = 0
 ): SponsorAdItem | null => {
   if (customAds && customAds.length > 0) {
-    const ad = customAds[Math.floor(slotIndex) % customAds.length];
+    const ad = pickWeightedAd(customAds, slotIndex);
     return {
       id: ad.id || `custom-ad-${slotIndex}`,
       title: ad.title || 'Sponsored Partner',
@@ -90,7 +110,7 @@ export const getSubmittedVideoAd = (
     (a) => a.mediaType === 'video' || a.videoUrl || (a.mediaUrl && a.mediaUrl.endsWith('.mp4'))
   );
   if (videoCustomAds.length === 0) return null;
-  const ad = videoCustomAds[Math.floor(slotIndex) % videoCustomAds.length];
+  const ad = pickWeightedAd(videoCustomAds, slotIndex);
   return {
     id: ad.id || `custom-video-ad-${slotIndex}`,
     title: ad.title || 'Sponsored Video Partner',
@@ -114,7 +134,7 @@ export const getSubmittedBannerAd = (
     (a) => a.mediaType !== 'video' && (!a.mediaUrl || !a.mediaUrl.endsWith('.mp4'))
   );
   if (bannerAds.length === 0) return null;
-  const ad = bannerAds[Math.floor(slotIndex) % bannerAds.length];
+  const ad = pickWeightedAd(bannerAds, slotIndex);
   return {
     id: ad.id || `custom-banner-ad-${slotIndex}`,
     title: ad.title || 'Sponsored Partner',
@@ -155,7 +175,7 @@ export const getEffectiveVideoAd = (
     (a) => a.mediaType === 'video' || a.videoUrl || (a.mediaUrl && a.mediaUrl.endsWith('.mp4'))
   );
   if (videoCustomAds.length > 0) {
-    const ad = videoCustomAds[Math.floor(slotIndex) % videoCustomAds.length];
+    const ad = pickWeightedAd(videoCustomAds, slotIndex);
     return {
       id: ad.id || `custom-video-ad-${slotIndex}`,
       title: ad.title || 'Sponsored Video Partner',
@@ -182,7 +202,7 @@ export const getEffectiveBannerOnlyAd = (
     (a) => a.mediaType !== 'video' && (!a.mediaUrl || !a.mediaUrl.endsWith('.mp4'))
   );
   if (nonVideoAds.length > 0) {
-    const ad = nonVideoAds[Math.floor(slotIndex) % nonVideoAds.length];
+    const ad = pickWeightedAd(nonVideoAds, slotIndex);
     return {
       id: ad.id || `custom-banner-ad-${slotIndex}`,
       title: ad.title || 'Sponsored Partner',

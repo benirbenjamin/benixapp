@@ -41,7 +41,7 @@ import {
   Video as VideoIcon
 } from 'lucide-react';
 import axios from 'axios';
-import { GoogleAdSense } from '../../components/ads/GoogleAdSense';
+import { SmartAdSlot } from '../../components/ads/SmartAdSlot';
 import { CreateMediaModal } from '../../components/modals/CreateMediaModal';
 import { UniversalMediaAdOverlay } from '../../components/ads/UniversalMediaAdOverlay';
 import { ShortsFeed } from '../../components/home/ShortsFeed';
@@ -1683,7 +1683,13 @@ export const VideosPage: React.FC<{ initialTab?: 'videos' | 'shorts' }> = ({ ini
 
               {/* Google AdSense Banner below description */}
               <div className="pt-2">
-                <GoogleAdSense slot={ADS_CONFIG.SLOTS.VIDEO_WATCH_BANNER} format="auto" />
+                <SmartAdSlot
+                  slot={ADS_CONFIG.SLOTS.VIDEO_WATCH_BANNER}
+                  format="auto"
+                  minHeight={90}
+                  maxHeight={250}
+                  label="Sponsored"
+                />
               </div>
 
               {/* YouTube-Style Threaded Comments & Live Replies with Multilingual Moderation */}
@@ -1720,6 +1726,10 @@ export const VideosPage: React.FC<{ initialTab?: 'videos' | 'shorts' }> = ({ ini
                   if (target) handleSelectVideo(target);
                 }}
               />
+
+              <div className="pt-2">
+                <SmartAdSlot format="rectangle" minHeight={120} maxHeight={250} label="Sponsored" />
+              </div>
             </div>
 
           </div>
@@ -1817,6 +1827,11 @@ export const VideosPage: React.FC<{ initialTab?: 'videos' | 'shorts' }> = ({ ini
                   className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-[#131926] border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-500 transition-all"
                 />
               </div>
+            </div>
+
+            {/* Inline responsive ad before video grid */}
+            <div className="my-2 max-w-4xl mx-auto w-full">
+              <SmartAdSlot format="auto" minHeight={90} maxHeight={240} label="Sponsored" />
             </div>
 
             {/* Video Grid */}

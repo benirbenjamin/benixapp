@@ -1,25 +1,36 @@
 import React from 'react';
-import { AdSenseUnit } from '../common/AdSenseUnit';
+import { SmartAdSlot } from './SmartAdSlot';
 
 interface GoogleAdSenseProps {
   slot?: string;
-  format?: 'auto' | 'fluid' | 'rectangle' | 'autorelaxed';
+  format?: 'auto' | 'fluid' | 'rectangle' | 'autorelaxed' | 'horizontal';
   responsive?: boolean;
   className?: string;
+  layoutKey?: string;
+  minHeight?: number;
+  maxHeight?: number;
+  theme?: 'dark' | 'light';
 }
 
 export const GoogleAdSense: React.FC<GoogleAdSenseProps> = ({
   slot,
   format = 'auto',
-  responsive = true,
-  className = ''
+  className = '',
+  layoutKey,
+  minHeight = 90,
+  maxHeight = 250,
+  theme = 'dark'
 }) => {
   return (
-    <AdSenseUnit
+    <SmartAdSlot
       slot={slot}
       format={format}
-      responsive={responsive}
+      layoutKey={layoutKey}
       className={className}
+      minHeight={minHeight}
+      maxHeight={maxHeight}
+      theme={theme}
+      label="Sponsored"
     />
   );
 };

@@ -22,6 +22,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { SeoHead } from '../components/common/SeoHead';
 import { WalletModal } from '../components/modals/WalletModal';
+import { SmartAdSlot } from '../components/ads/SmartAdSlot';
 
 interface CurrencyOption {
   code: string;
@@ -484,6 +485,11 @@ export const WalletPage: React.FC = () => {
               Automatic monthly PDF statements
             </div>
           </div>
+        </div>
+
+        {/* Sponsored slot */}
+        <div className="max-w-4xl mx-auto w-full">
+          <SmartAdSlot format="auto" minHeight={90} maxHeight={220} label="Sponsored" />
         </div>
 
         {/* Deposit */}

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { SeoHead } from '../components/common/SeoHead';
-import { AdSenseUnit } from '../components/common/AdSenseUnit';
+import { SmartAdSlot } from '../components/ads/SmartAdSlot';
 import { fetchArticles, fetchCategories } from '../services/api';
 import { trackPageView } from '../analytics/tracker';
 import { Article } from '../types';
@@ -205,7 +205,7 @@ export const BlogPage: React.FC = () => {
 
                 {/* Ad Banner between Headline and Grid */}
                 <div className="my-6">
-                  <AdSenseUnit className="w-full" />
+                  <SmartAdSlot className="w-full" theme="light" minHeight={90} maxHeight={250} label="Sponsored" />
                 </div>
 
                 {/* Secondary Articles Grid */}
@@ -259,7 +259,7 @@ export const BlogPage: React.FC = () => {
                         {/* In-feed Ad Unit every 4 items */}
                         {idx % 4 === 3 && (
                           <div className="col-span-1 sm:col-span-2 my-2">
-                            <AdSenseUnit format="fluid" layoutKey="-6t+ed+2i-1n-4x" className="w-full" />
+                            <SmartAdSlot format="fluid" layoutKey="-6t+ed+2i-1n-4x" className="w-full" theme="light" minHeight={90} maxHeight={250} label="Sponsored" />
                           </div>
                         )}
                       </React.Fragment>
@@ -308,7 +308,7 @@ export const BlogPage: React.FC = () => {
                 {/* 2. Sidebar Ad Placement */}
                 <div className="glass-card rounded-3xl p-4 border border-slate-200/80 shadow-sm bg-white">
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-2 text-center">Advertisement</span>
-                  <AdSenseUnit className="w-full" />
+                  <SmartAdSlot className="w-full" theme="light" minHeight={90} maxHeight={250} label="Sponsored" />
                 </div>
 
                 {/* 3. NebeluRw Featured Platforms Spotlight Widget */}

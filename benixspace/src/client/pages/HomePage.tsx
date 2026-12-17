@@ -20,7 +20,8 @@ import { CreateMediaModal } from '../components/modals/CreateMediaModal';
 import { SeoHead } from '../components/common/SeoHead';
 import { ShortsFeed } from '../components/home/ShortsFeed';
 import { AdSenseUnit } from '../components/common/AdSenseUnit';
-import { getEffectiveCustomAd, getEffectiveBannerOnlyAd } from '../config/sponsorAds';
+import { SmartAdSlot } from '../components/ads/SmartAdSlot';
+import { getEffectiveCustomAd, getEffectiveBannerOnlyAd, getSubmittedBannerAd, getSubmittedVideoAd } from '../config/sponsorAds';
 import realVideosData from '../config/realVideos.json';
 import {
   Tv,
@@ -328,7 +329,7 @@ export const HomePage: React.FC = () => {
       const nextCount = prev + 1;
       if (nextCount >= nextStoryAdThreshold) {
         // Prefer a video ad, then Google AdSense, then any custom ad
-        const videoAd = customAds.find((a: any) => a.mediaType === 'video');
+        const videoAd = getSubmittedVideoAd(customAds, storyAdIndex);
         const currentStoryForAd: any = activeStoryIndex !== null ? stories[activeStoryIndex] : null;
         const storyIdForAd = currentStoryForAd?.id;
         const creatorIdForAd = currentStoryForAd?.authorId || currentStoryForAd?.user_id;
@@ -421,7 +422,7 @@ export const HomePage: React.FC = () => {
     const currentStory = stories[activeStoryIndex];
     const authorId = (currentStory as any).authorId || (currentStory as any).author_id || (currentStory as any).userId;
     const isCustomSlot = (activeStoryIndex !== null && (activeStoryIndex % 4 === 3)) && customAds.length > 0;
-    const currentCustomAd = isCustomSlot ? customAds[Math.floor(activeStoryIndex / 4) % customAds.length] : null;
+    const currentCustomAd = isCustomSlot ? (getSubmittedBannerAd(customAds, Math.floor(activeStoryIndex / 4)) || getEffectiveCustomAd(customAds, Math.floor(activeStoryIndex / 4))) : null;
 
     // Increment story view count (with auth so the author can be paid for unique views)
     if (currentStory.id) {
@@ -1178,6 +1179,11 @@ export const HomePage: React.FC = () => {
           </div>
         </section>
 
+        {/* Homepage inline ad slot 1 */}
+        <div className="my-6 max-w-4xl mx-auto w-full">
+          <SmartAdSlot format="auto" minHeight={90} maxHeight={220} label="Sponsored" />
+        </div>
+
         {/* ========================================================
             3. ROW 1: LIVE TV - AUTO-SCROLLING HORIZONTALLY (SLIDING)
            ======================================================== */}
@@ -1393,7 +1399,10 @@ export const HomePage: React.FC = () => {
         </section>
         </LazyViewport>
 
-
+        {/* Homepage inline ad slot 2 */}
+        <div className="my-6 max-w-4xl mx-auto w-full">
+          <SmartAdSlot format="horizontal" minHeight={70} maxHeight={160} label="Sponsored" />
+        </div>
 
         {/* ========================================================
             6. ROW 4: ARTICLES FROM NEWS (3 CARDS IN A ROW)
@@ -1479,7 +1488,10 @@ export const HomePage: React.FC = () => {
         </section>
         </LazyViewport>
 
-
+        {/* Homepage inline ad slot 3 */}
+        <div className="my-6 max-w-3xl mx-auto w-full">
+          <SmartAdSlot format="auto" minHeight={80} maxHeight={200} label="Sponsored" />
+        </div>
 
         {/* ========================================================
             8. ROW 6: ECOSYSTEM SPOTLIGHT CARDS (3 CARDS IN A ROW)
@@ -1563,6 +1575,11 @@ export const HomePage: React.FC = () => {
         </section>
         </LazyViewport>
 
+        {/* Homepage inline ad slot 4 */}
+        <div className="my-6 max-w-4xl mx-auto w-full">
+          <SmartAdSlot format="horizontal" minHeight={70} maxHeight={160} label="Sponsored" />
+        </div>
+
         {/* ========================================================
             9. REFERRAL BANNER (Invite Friends & Earn Rewards)
            ======================================================== */}
@@ -1603,7 +1620,7 @@ export const HomePage: React.FC = () => {
           /\.(mp4|webm|mov|ogg)(\?.*)?$/i.test(mediaUrl) ||
           currentStory.mediaType === 'video';
         const isCustomSlot = (activeStoryIndex !== null && (activeStoryIndex % 4 === 3)) && customAds.length > 0;
-        const currentCustomAd = isCustomSlot ? customAds[Math.floor(activeStoryIndex / 4) % customAds.length] : null;
+        const currentCustomAd = isCustomSlot ? (getSubmittedBannerAd(customAds, Math.floor(activeStoryIndex / 4)) || getEffectiveCustomAd(customAds, Math.floor(activeStoryIndex / 4))) : null;
 
         const handleScreenTap = (e: React.MouseEvent<HTMLDivElement>) => {
           const rect = e.currentTarget.getBoundingClientRect();

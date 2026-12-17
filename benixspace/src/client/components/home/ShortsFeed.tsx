@@ -344,7 +344,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
       if (nextCount >= nextInterstitialThreshold) {
         const isCustom = interstitialAdIndex % 4 === 3;
         if (isCustom && customAds.length > 0) {
-          const chosen = customAds[Math.floor(Math.random() * customAds.length)];
+          const chosen = getEffectiveBannerOnlyAd(customAds, Math.floor(Math.random() * 1000));
           setCurrentInterstitialType('custom');
           setActiveInterstitialCustomAd(chosen);
           fetch('/api/ads/track-impression', {

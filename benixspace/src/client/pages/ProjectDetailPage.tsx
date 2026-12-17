@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { SeoHead } from '../components/common/SeoHead';
-import { AdSenseUnit } from '../components/common/AdSenseUnit';
+import { SmartAdSlot } from '../components/ads/SmartAdSlot';
 import { fetchProjectBySlug, fetchProjects } from '../services/api';
 import { trackPageView, trackProjectClick } from '../analytics/tracker';
 import { Project } from '../types';
@@ -213,7 +213,7 @@ export const ProjectDetailPage: React.FC = () => {
 
           {/* AdSense Unit */}
           <div className="my-6">
-            <AdSenseUnit className="w-full" />
+            <SmartAdSlot className="w-full" theme="light" minHeight={90} maxHeight={250} label="Sponsored" />
           </div>
 
           {/* Detailed Description */}

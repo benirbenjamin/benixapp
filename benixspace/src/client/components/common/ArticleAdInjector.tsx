@@ -1,16 +1,18 @@
 import React from 'react';
-import { AdSenseUnit } from './AdSenseUnit';
+import { SmartAdSlot } from '../ads/SmartAdSlot';
 
 interface ArticleAdInjectorProps {
   content: string;
   slot?: string;
   className?: string;
+  theme?: 'dark' | 'light';
 }
 
 export const ArticleAdInjector: React.FC<ArticleAdInjectorProps> = ({
   content,
   slot,
   className = '',
+  theme = 'light',
 }) => {
   if (!content) return null;
 
@@ -21,9 +23,9 @@ export const ArticleAdInjector: React.FC<ArticleAdInjectorProps> = ({
   if (blocks.length <= 4) {
     return (
       <div className={`article-content space-y-6 ${className}`}>
-        <AdSenseUnit slot={slot} format="auto" className="my-6" />
+        <SmartAdSlot slot={slot} format="auto" className="my-6" theme={theme} label="Sponsored" />
         <div dangerouslySetInnerHTML={{ __html: content }} />
-        <AdSenseUnit slot={slot} format="auto" className="my-6" />
+        <SmartAdSlot slot={slot} format="auto" className="my-6" theme={theme} label="Sponsored" />
       </div>
     );
   }
@@ -52,7 +54,7 @@ export const ArticleAdInjector: React.FC<ArticleAdInjectorProps> = ({
       if (blockCounter === 2 || blockCounter === 5 || blockCounter === 8) {
         elements.push(
           <div key={`ad-inj-${blockCounter}`} className="my-8 flex justify-center w-full">
-            <AdSenseUnit slot={slot} format="auto" responsive className="w-full max-w-3xl" />
+            <SmartAdSlot slot={slot} format="auto" className="w-full max-w-3xl" theme={theme} label="Sponsored" />
           </div>
         );
       }
@@ -72,12 +74,12 @@ export const ArticleAdInjector: React.FC<ArticleAdInjectorProps> = ({
   return (
     <div className={`article-content space-y-6 ${className}`}>
       {/* Top Article Ad */}
-      <AdSenseUnit slot={slot} format="auto" className="my-6 w-full" />
-      
+      <SmartAdSlot slot={slot} format="auto" className="my-6 w-full" theme={theme} label="Sponsored" />
+
       {elements}
-      
+
       {/* Bottom Article Ad */}
-      <AdSenseUnit slot={slot} format="auto" className="my-6 w-full" />
+      <SmartAdSlot slot={slot} format="auto" className="my-6 w-full" theme={theme} label="Sponsored" />
     </div>
   );
 };

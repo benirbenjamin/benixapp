@@ -107,23 +107,29 @@ export const AdminDepositsPanel: React.FC = () => {
     }
   };
 
+  // Manual MoMo deposits use 'approved' while gateway deposits use 'completed'.
+  const normalizeDepositStatus = (s?: string) => {
+    const v = (s || '').toLowerCase();
+    return v === 'approved' ? 'completed' : v;
+  };
+
   const filtered = deposits.filter((d) => {
-    if (filter !== 'all' && d.status?.toLowerCase() !== filter) return false;
+    if (filter !== 'all' && normalizeDepositStatus(d.status) !== filter) return false;
     if (!search.trim()) return true;
     const q = search.toLowerCase();
     return (
       (d.tx_ref && d.tx_ref.toLowerCase().includes(q)) ||
       (d.user_name && d.user_name.toLowerCase().includes(q)) ||
       (d.user_email && d.user_email.toLowerCase().includes(q)) ||
-      (d.phone && d.phone.toLowerCase().includes(q)) ||
-      (d.provider && d.provider.toLowerCase().includes(q))
+      ((d.user_phone || d.phone || d.sender_phone || '') && (d.user_phone || d.phone || d.sender_phone || '').toLowerCase().includes(q)) ||
+      ((d.provider || d.payment_method || '') && (d.provider || d.payment_method || '').toLowerCase().includes(q))
     );
   });
 
-  const pendingCount = deposits.filter((d) => d.status?.toLowerCase() === 'pending').length;
-  const completedCount = deposits.filter((d) => d.status?.toLowerCase() === 'completed').length;
+  const pendingCount = deposits.filter((d) => normalizeDepositStatus(d.status) === 'pending').length;
+  const completedCount = deposits.filter((d) => normalizeDepositStatus(d.status) === 'completed').length;
   const totalVolume = deposits
-    .filter((d) => d.status?.toLowerCase() === 'completed')
+    .filter((d) => normalizeDepositStatus(d.status) === 'completed')
     .reduce((acc, curr) => acc + (Number(curr.converted_rwf || curr.amount || curr.original_amount) || 0), 0);
 
   return (
@@ -252,9 +258,10 @@ export const AdminDepositsPanel: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-800/60">
                 {filtered.map((dep) => {
-                  const isPending = dep.status?.toLowerCase() === 'pending';
-                  const isCompleted = dep.status?.toLowerCase() === 'completed';
-                  const isRejected = dep.status?.toLowerCase() === 'rejected';
+                  const normalizedStatus = normalizeDepositStatus(dep.status);
+                  const isPending = normalizedStatus === 'pending';
+                  const isCompleted = normalizedStatus === 'completed';
+                  const isRejected = normalizedStatus === 'rejected';
                   const displayAmt = Number(dep.converted_rwf || dep.amount || dep.original_amount || 0);
                   const origAmt = Number(dep.original_amount || dep.amount || dep.converted_rwf || 0);
 
