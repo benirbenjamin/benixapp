@@ -1012,6 +1012,16 @@ app.post('/api/auth/register-wizard', authRateLimiter, async (req, res) => {
       await ReferralService.applyReferralCode(user.id, referral_code);
     }
 
+    // Notify Admin of new registration (fires for both verified and unverified signups so the admin badge updates)
+    createNotification({
+      recipientRole: 'admin',
+      title: '👤 New User Registered',
+      message: `${name.trim()} (${cleanEmail}) joined BenixSpace.`,
+      type: 'user_registered',
+      actionUrl: '/admin/settings?tab=platform',
+      metadata: { userId: user.id, email: user.email, name: user.name }
+    }).catch(() => {});
+
     // If not verified yet, send 6-digit code for email verification
     if (!isVerified) {
       const code = String(Math.floor(100000 + Math.random() * 900000));
@@ -1052,16 +1062,7 @@ app.post('/api/auth/register-wizard', authRateLimiter, async (req, res) => {
       html: `<h2>Welcome to Benix.Space, ${name}!</h2><p>Your unified super-account is ready. Your wallet has been credited with 100 RWF welcome bonus.</p>`
     }).catch(() => {});
 
-    // Notify Admin of new registration
-    createNotification({
-      recipientRole: 'admin',
-      title: '👤 New User Registered',
-      message: `${name} (${cleanEmail}) joined BenixSpace.`,
-      type: 'user_registered',
-      actionUrl: '/admin/users',
-      metadata: { userId: user.id, email: user.email, name: user.name }
-    }).catch(() => {});
-
+    // Issue auth session token
     const token = generateToken({ id: user.id, email: user.email, role: user.role });
     return res.status(201).json({
       token,
@@ -7606,7 +7607,9 @@ app.get('/api/ads/settings', async (req, res) => {
       google_ad_view_payout: 2, // 2 RWF for Google Ad view (monetized)
       google_ad_click_payout: 4, // 4 RWF for Google Ad click
       custom_ad_view_payout: 10, // 10 RWF for Custom Ad view
-      custom_ad_click_payout: 18 // 18 RWF for Custom Ad click
+      custom_ad_click_payout: 18, // 18 RWF for Custom Ad click
+      article_cpm_reward: 500,
+      article_cpc_reward: 5
     };
 
     if (row.rows[0]?.value) {
@@ -7615,8 +7618,18 @@ app.get('/api/ads/settings', async (req, res) => {
         if (parsed.adsense) {
           adsenseSettings = { ...adsenseSettings, ...parsed.adsense };
         }
+        if (parsed.articles) {
+          if (parsed.articles.cpmReward !== undefined) adsenseSettings.article_cpm_reward = Number(parsed.articles.cpmReward);
+          if (parsed.articles.cpcReward !== undefined) adsenseSettings.article_cpc_reward = Number(parsed.articles.cpcReward);
+        }
       } catch {}
     }
+
+    try {
+      const artSettings = await getArticleRewardSettings();
+      adsenseSettings.article_cpm_reward = artSettings.cpmReward;
+      adsenseSettings.article_cpc_reward = artSettings.cpcReward;
+    } catch {}
 
     return res.json({ success: true, settings: adsenseSettings });
   } catch (err: any) {
@@ -7633,7 +7646,9 @@ app.get('/api/ads/settings', async (req, res) => {
         google_ad_view_payout: 2,
         google_ad_click_payout: 4,
         custom_ad_view_payout: 10,
-        custom_ad_click_payout: 18
+        custom_ad_click_payout: 18,
+        article_cpm_reward: 500,
+        article_cpc_reward: 5
       }
     });
   }
@@ -7807,8 +7822,23 @@ app.post('/api/ads/record-reward', async (req, res) => {
 
     const actionType = req.body.type || (req.body.action === 'click' ? 'click' : 'view');
     const adSource = req.body.adType || (req.body.adSource === 'custom' ? 'custom' : 'google');
-    const { creatorId, videoId, storyId, shortId } = req.body;
+    const { creatorId, videoId, storyId, shortId, articleId } = req.body;
     let targetCreatorId = creatorId;
+
+    // Lookup author from submitted articles (article ad monetization)
+    let articleRow: any = null;
+    if (articleId) {
+      const artRes = await query(
+        'SELECT id, title, slug, author_id FROM articles WHERE id::text = $1 OR slug = $1 LIMIT 1',
+        [String(articleId)]
+      ).catch(() => ({ rowCount: 0, rows: [] as any[] }));
+      if (artRes.rowCount > 0) {
+        articleRow = artRes.rows[0];
+        if (!targetCreatorId && articleRow?.author_id) {
+          targetCreatorId = articleRow.author_id;
+        }
+      }
+    }
 
     // Lookup author from core_stories if shortId or storyId
     if (!targetCreatorId && (storyId || shortId)) {
@@ -7895,7 +7925,11 @@ app.post('/api/ads/record-reward', async (req, res) => {
 
     // Calculate reward based on ad type and interaction type (fine decimal)
     let rewardAmount = 0;
-    if (adSource === 'google') {
+    if (articleRow) {
+      // Article monetization uses admin-configurable CPM (per 1,000 impressions) & CPC (per click)
+      const artSettings = await getArticleRewardSettings();
+      rewardAmount = actionType === 'click' ? artSettings.cpcReward : artSettings.cpmReward / 1000;
+    } else if (adSource === 'google') {
       rewardAmount = actionType === 'click' ? googleClick : googleView;
     } else {
       rewardAmount = actionType === 'click' ? customClick : customView;
@@ -7905,20 +7939,58 @@ app.post('/api/ads/record-reward', async (req, res) => {
       return res.json({ success: true, credited: false });
     }
 
-    // Quiet atomic credit to creator's central wallet
-    await WalletService.getOrCreateWallet(creatorUserId);
-    await query(
-      `UPDATE core_wallets 
-       SET balance = balance + $1, total_earnings = total_earnings + $1, updated_at = CURRENT_TIMESTAMP 
-       WHERE user_id = $2`,
-      [rewardAmount, creatorUserId]
-    );
+    const todayStr = new Date().toISOString().split('T')[0];
+    const isClick = actionType === 'click';
+    const isGoogle = adSource === 'google';
+
+    if (articleRow) {
+      // Deduplicate article ad events per viewer/article/type/day so impressions & clicks pay fairly
+      await ensureArticleEventTables();
+      const viewerId = String(req.body.viewerId || req.headers['x-visitor-id'] || req.ip || 'anon').slice(0, 120);
+      const dup = await query(
+        'SELECT id FROM article_ad_events WHERE article_id = $1 AND viewer_id = $2 AND event_type = $3 AND date = $4 LIMIT 1',
+        [String(articleRow.id), viewerId, actionType, todayStr]
+      ).catch(() => ({ rowCount: 0, rows: [] as any[] }));
+      if (dup.rowCount > 0) {
+        return res.json({ success: true, monetized: true, credited: false, reason: 'already_credited' });
+      }
+      await query(
+        `INSERT INTO article_ad_events (id, article_id, viewer_id, event_type, date, amount)
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
+        [`aae_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`, String(articleRow.id), viewerId, actionType, todayStr, rewardAmount]
+      ).catch(() => {});
+
+      await WalletService.credit(
+        creatorUserId,
+        rewardAmount,
+        'ads',
+        isClick ? 'ad_click_credit' : 'ad_impression_credit',
+        `Article ad ${actionType}: ${articleRow.title}`,
+        `article_ad_${articleRow.id}_${actionType}_${todayStr}_${viewerId}`,
+        { articleId: articleRow.id, actionType, adType: adSource }
+      );
+
+      await query(
+        `UPDATE articles SET
+           ad_impressions = COALESCE(ad_impressions, 0) + $1,
+           ad_clicks = COALESCE(ad_clicks, 0) + $2,
+           ad_earnings = COALESCE(ad_earnings, 0) + $3
+         WHERE id = $4`,
+        [isClick ? 0 : 1, isClick ? 1 : 0, rewardAmount, articleRow.id]
+      ).catch(() => {});
+    } else {
+      // Quiet atomic credit to creator's central wallet
+      await WalletService.getOrCreateWallet(creatorUserId);
+      await query(
+        `UPDATE core_wallets 
+         SET balance = balance + $1, total_earnings = total_earnings + $1, updated_at = CURRENT_TIMESTAMP 
+         WHERE user_id = $2`,
+        [rewardAmount, creatorUserId]
+      );
+    }
 
     // Record in creator_daily_ad_earnings
-    const todayStr = new Date().toISOString().split('T')[0];
     const recId = `cdae_${creatorUserId}_${todayStr}`;
-    const isGoogle = adSource === 'google';
-    const isClick = actionType === 'click';
 
     await query(`
       INSERT INTO creator_daily_ad_earnings (
@@ -7948,7 +8020,8 @@ app.post('/api/ads/record-reward', async (req, res) => {
       monetized: true,
       credited: true,
       amount: rewardAmount,
-      creatorId: creatorUserId
+      creatorId: creatorUserId,
+      articleId: articleRow ? articleRow.id : undefined
     });
   } catch (err: any) {
     console.error('Record ad reward error:', err);
@@ -8096,9 +8169,12 @@ app.get('/api/notifications', authenticateToken, async (req: AuthenticatedReques
 
 app.post('/api/notifications/:id/read', authenticateToken, async (req: AuthenticatedRequest, res) => {
   try {
+    const role = String(req.user!.role || '').toLowerCase();
+    const isAdminRole = role === 'admin' || role === 'superadmin';
     await query(
-      `UPDATE core_notifications SET is_read = true WHERE id = $1 AND (user_id = $2 OR recipient_role = 'all')`,
-      [req.params.id, req.user!.id]
+      `UPDATE core_notifications SET is_read = true
+       WHERE id = $1 AND (user_id = $2 OR recipient_role = 'all' OR ($3 = true AND recipient_role = 'admin'))`,
+      [req.params.id, req.user!.id, isAdminRole]
     );
     return res.json({ success: true });
   } catch (err: any) {
@@ -8108,9 +8184,12 @@ app.post('/api/notifications/:id/read', authenticateToken, async (req: Authentic
 
 app.post('/api/notifications/read-all', authenticateToken, async (req: AuthenticatedRequest, res) => {
   try {
+    const role = String(req.user!.role || '').toLowerCase();
+    const isAdminRole = role === 'admin' || role === 'superadmin';
     await query(
-      `UPDATE core_notifications SET is_read = true WHERE user_id = $1 OR recipient_role = 'all'`,
-      [req.user!.id]
+      `UPDATE core_notifications SET is_read = true
+       WHERE user_id = $1 OR recipient_role = 'all' OR ($2 = true AND recipient_role = 'admin')`,
+      [req.user!.id, isAdminRole]
     );
     return res.json({ success: true });
   } catch (err: any) {
@@ -11156,6 +11235,22 @@ app.post('/api/admin/settings/all-apps', authenticateToken, requireAdminRole, as
       }
     }
 
+    if (payload.articles) {
+      const art = payload.articles;
+      if (art.rewardPerArticle !== undefined || art.reward_per_article !== undefined) {
+        await setSystemSetting('article_submission_reward', String(Math.max(0, Number(art.rewardPerArticle ?? art.reward_per_article) || 0)));
+      }
+      if (art.shareReward !== undefined || art.share_reward !== undefined) {
+        await setSystemSetting('article_share_reward', String(Math.max(0, Number(art.shareReward ?? art.share_reward) || 0)));
+      }
+      if (art.cpmReward !== undefined || art.cpm_reward !== undefined) {
+        await setSystemSetting('article_cpm_reward', String(Math.max(0, Number(art.cpmReward ?? art.cpm_reward) || 0)));
+      }
+      if (art.cpcReward !== undefined || art.cpc_reward !== undefined) {
+        await setSystemSetting('article_cpc_reward', String(Math.max(0, Number(art.cpcReward ?? art.cpc_reward) || 0)));
+      }
+    }
+
     return res.json({ success: true, message: 'All-Apps configuration saved successfully to database.' });
   } catch (err: any) {
     console.error('All-apps save error:', err);
@@ -11226,6 +11321,161 @@ app.post('/api/admin/settings/monetization', authenticateToken, requireAdminRole
 });
 
 
+// Article Submissions Reward, Share & Ad Monetization Settings
+app.get('/api/admin/settings/articles', authenticateAdmin, async (_req, res) => {
+  try {
+    const settings = await getArticleRewardSettings();
+    return res.json({ success: true, settings });
+  } catch {
+    return res.json({ success: true, settings: { rewardPerArticle: 50, shareReward: 5, cpmReward: 500, cpcReward: 5 } });
+  }
+});
+
+app.post('/api/admin/settings/articles', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
+  try {
+    const b = req.body || {};
+    if (b.rewardPerArticle !== undefined) {
+      await setSystemSetting('article_submission_reward', String(Math.max(0, Number(b.rewardPerArticle) || 0)));
+    }
+    if (b.shareReward !== undefined) {
+      await setSystemSetting('article_share_reward', String(Math.max(0, Number(b.shareReward) || 0)));
+    }
+    if (b.cpmReward !== undefined) {
+      await setSystemSetting('article_cpm_reward', String(Math.max(0, Number(b.cpmReward) || 0)));
+    }
+    if (b.cpcReward !== undefined) {
+      await setSystemSetting('article_cpc_reward', String(Math.max(0, Number(b.cpcReward) || 0)));
+    }
+
+    const row = await query("SELECT value FROM core_system_settings WHERE key = 'platform_all_apps' LIMIT 1");
+    let currentSettings: any = {};
+    try {
+      currentSettings = typeof row.rows[0]?.value === 'string' ? JSON.parse(row.rows[0].value) : (row.rows[0]?.value || {});
+    } catch {}
+    currentSettings.articles = currentSettings.articles || {};
+    if (b.rewardPerArticle !== undefined) currentSettings.articles.rewardPerArticle = Number(b.rewardPerArticle) || 0;
+    if (b.shareReward !== undefined) currentSettings.articles.shareReward = Number(b.shareReward) || 0;
+    if (b.cpmReward !== undefined) currentSettings.articles.cpmReward = Number(b.cpmReward) || 0;
+    if (b.cpcReward !== undefined) currentSettings.articles.cpcReward = Number(b.cpcReward) || 0;
+    await query(`
+      INSERT INTO core_system_settings (key, value, description, updated_at)
+      VALUES ('platform_all_apps', $1, 'All-Apps control and platform settings', CURRENT_TIMESTAMP)
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP
+    `, [JSON.stringify(currentSettings)]);
+
+    const settings = await getArticleRewardSettings();
+    return res.json({ success: true, settings, message: 'Article reward & monetization settings saved.' });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// ==================== ADMIN UNSEEN BADGES (New Users, Benix Pay, Blog Submissions...) ====================
+let adminSeenTablePromise: Promise<void> | null = null;
+async function ensureAdminSeenTable(): Promise<void> {
+  if (!adminSeenTablePromise) {
+    adminSeenTablePromise = (async () => {
+      await query(`
+        CREATE TABLE IF NOT EXISTS admin_seen_marks (
+          admin_id VARCHAR(64) NOT NULL,
+          feature_key VARCHAR(64) NOT NULL,
+          last_seen_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (admin_id, feature_key)
+        )
+      `).catch(() => {});
+    })();
+  }
+  await adminSeenTablePromise;
+}
+
+async function getAdminSeenSince(adminId: string, featureKey: string): Promise<string> {
+  await ensureAdminSeenTable();
+  const r = await query(
+    'SELECT last_seen_at FROM admin_seen_marks WHERE admin_id = $1 AND feature_key = $2 LIMIT 1',
+    [adminId, featureKey]
+  ).catch(() => ({ rowCount: 0, rows: [] as any[] }));
+  if (r.rowCount && r.rows[0]?.last_seen_at) {
+    return new Date(r.rows[0].last_seen_at).toISOString();
+  }
+  // First time ever: show items from the last 7 days as "new"
+  return new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
+}
+
+app.get('/api/admin/badges', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
+  try {
+    const adminId = String(req.user!.id);
+    const [usersSince, benixpaySince, blogSince, adsSince, smmSince, msgSince] = await Promise.all([
+      getAdminSeenSince(adminId, 'users'),
+      getAdminSeenSince(adminId, 'benixpay'),
+      getAdminSeenSince(adminId, 'blog_submissions'),
+      getAdminSeenSince(adminId, 'ad_campaigns'),
+      getAdminSeenSince(adminId, 'smm_orders'),
+      getAdminSeenSince(adminId, 'messages')
+    ]);
+
+    const count = async (sql: string, params: any[]): Promise<number> => {
+      try {
+        const r = await query(sql, params);
+        return Number(r.rows?.[0]?.count || 0);
+      } catch {
+        return 0;
+      }
+    };
+
+    const [users, benixpay, blogSubmissions, pendingSubmissions, adCampaigns, smmOrders, messages, withdrawals] = await Promise.all([
+      count(`SELECT COUNT(*)::int as count FROM core_users WHERE COALESCE(role,'user') NOT IN ('admin','superadmin') AND created_at > $1`, [usersSince]),
+      count(`SELECT COUNT(*)::int as count FROM benixpay_merchants WHERE created_at > $1`, [benixpaySince]),
+      count(`SELECT COUNT(*)::int as count FROM articles WHERE (is_user_submission = true OR status = 'pending_review') AND created_at > $1`, [blogSince]),
+      count(`SELECT COUNT(*)::int as count FROM articles WHERE status = 'pending_review'`, []),
+      count(`SELECT COUNT(*)::int as count FROM core_custom_ads WHERE LOWER(COALESCE(status,'')) = 'pending' AND created_at > $1`, [adsSince]),
+      count(`SELECT COUNT(*)::int as count FROM smm_orders WHERE LOWER(COALESCE(status,'')) = 'pending' AND created_at > $1`, [smmSince]),
+      count(`SELECT COUNT(*)::int as count FROM contact_messages WHERE COALESCE(is_read, false) = false AND created_at > $1`, [msgSince]),
+      count(`SELECT COUNT(*)::int as count FROM core_withdrawals WHERE LOWER(COALESCE(status,'')) = 'pending'`, [])
+    ]);
+
+    const badges = {
+      users,
+      benixpay,
+      platform: users + benixpay,
+      blog_submissions: blogSubmissions,
+      pending_submissions: pendingSubmissions,
+      ad_campaigns: adCampaigns,
+      smm_orders: smmOrders,
+      messages,
+      withdrawals
+    };
+
+    return res.json({
+      success: true,
+      badges,
+      settingsTotal: badges.platform + badges.blog_submissions + badges.ad_campaigns + badges.smm_orders + badges.messages
+    });
+  } catch (err: any) {
+    return res.json({ success: true, badges: { users: 0, benixpay: 0, platform: 0, blog_submissions: 0, pending_submissions: 0, ad_campaigns: 0, smm_orders: 0, messages: 0, withdrawals: 0 }, settingsTotal: 0 });
+  }
+});
+
+app.post('/api/admin/badges/seen', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
+  try {
+    await ensureAdminSeenTable();
+    const adminId = String(req.user!.id);
+    const features: string[] = Array.isArray(req.body?.features)
+      ? req.body.features.map((f: any) => String(f))
+      : (req.body?.feature ? [String(req.body.feature)] : []);
+    for (const f of features) {
+      await query(
+        `INSERT INTO admin_seen_marks (admin_id, feature_key, last_seen_at)
+         VALUES ($1, $2, CURRENT_TIMESTAMP)
+         ON CONFLICT (admin_id, feature_key) DO UPDATE SET last_seen_at = CURRENT_TIMESTAMP`,
+        [adminId, f]
+      ).catch(() => {});
+    }
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 // Projects & Blog API (Original BenixSpace features preserved)
 app.get('/api/projects', async (req, res) => {
   try {
@@ -11268,7 +11518,19 @@ const ARTICLE_SCHEMA_STATEMENTS: string[] = [
   'ALTER TABLE articles ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP',
   'ALTER TABLE articles ALTER COLUMN featured_image_url TYPE TEXT',
   'ALTER TABLE articles ALTER COLUMN og_image_url TYPE TEXT',
-  'ALTER TABLE articles ALTER COLUMN canonical_url TYPE TEXT'
+  'ALTER TABLE articles ALTER COLUMN canonical_url TYPE TEXT',
+  'ALTER TABLE articles ADD COLUMN IF NOT EXISTS author_id VARCHAR(64)',
+  'ALTER TABLE articles ADD COLUMN IF NOT EXISTS approved BOOLEAN DEFAULT false',
+  'ALTER TABLE articles ADD COLUMN IF NOT EXISTS is_public BOOLEAN DEFAULT true',
+  'ALTER TABLE articles ADD COLUMN IF NOT EXISTS is_user_submission BOOLEAN DEFAULT false',
+  'ALTER TABLE articles ADD COLUMN IF NOT EXISTS reward_paid BOOLEAN DEFAULT false',
+  'ALTER TABLE articles ADD COLUMN IF NOT EXISTS reward_amount NUMERIC(12,2) DEFAULT 0',
+  'ALTER TABLE articles ADD COLUMN IF NOT EXISTS reward_paid_at TIMESTAMP WITH TIME ZONE',
+  'ALTER TABLE articles ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMP WITH TIME ZONE',
+  'ALTER TABLE articles ADD COLUMN IF NOT EXISTS ad_impressions INT DEFAULT 0',
+  'ALTER TABLE articles ADD COLUMN IF NOT EXISTS ad_clicks INT DEFAULT 0',
+  'ALTER TABLE articles ADD COLUMN IF NOT EXISTS ad_earnings NUMERIC(15,4) DEFAULT 0',
+  'ALTER TABLE articles ADD COLUMN IF NOT EXISTS share_count INT DEFAULT 0'
 ];
 
 let articleSchemaPromise: Promise<void> | null = null;
@@ -11315,6 +11577,15 @@ function normalizeArticleTags(tags: any): string {
   return '[]';
 }
 
+// Basic sanitization for user-submitted rich HTML (prevents script/event-handler injection)
+function sanitizeUserArticleHtml(input: string): string {
+  return String(input || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript:/gi, '');
+}
+
 async function ensureUniqueArticleSlug(baseSlug: string, excludeId?: any): Promise<string> {
   const base = slugifyArticle(baseSlug);
   let candidate = base;
@@ -11327,6 +11598,139 @@ async function ensureUniqueArticleSlug(baseSlug: string, excludeId?: any): Promi
     candidate = `${base}-${Math.random().toString(36).slice(2, 6)}`;
   }
   return `${base}-${Date.now()}`;
+}
+
+// ==================== ARTICLE SUBMISSION REWARDS, SHARE & MONETIZATION ====================
+
+async function getArticleRewardSettings(): Promise<{
+  rewardPerArticle: number;
+  shareReward: number;
+  cpmReward: number;
+  cpcReward: number;
+}> {
+  const [rewardStr, shareStr, cpmStr, cpcStr] = await Promise.all([
+    getSystemSetting('article_submission_reward', '50').catch(() => '50'),
+    getSystemSetting('article_share_reward', '5').catch(() => '5'),
+    getSystemSetting('article_cpm_reward', '500').catch(() => '500'),
+    getSystemSetting('article_cpc_reward', '5').catch(() => '5')
+  ]);
+  const num = (v: string, fallback: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, n) : fallback;
+  };
+  return {
+    rewardPerArticle: num(rewardStr, 50),
+    shareReward: num(shareStr, 5),
+    cpmReward: num(cpmStr, 500),
+    cpcReward: num(cpcStr, 5)
+  };
+}
+
+let articleEventTablesPromise: Promise<void> | null = null;
+async function ensureArticleEventTables(): Promise<void> {
+  if (!articleEventTablesPromise) {
+    articleEventTablesPromise = (async () => {
+      await query(`
+        CREATE TABLE IF NOT EXISTS article_ad_events (
+          id VARCHAR(255) PRIMARY KEY,
+          article_id VARCHAR(64) NOT NULL,
+          viewer_id VARCHAR(128) NOT NULL,
+          event_type VARCHAR(20) NOT NULL,
+          date VARCHAR(20) NOT NULL,
+          amount NUMERIC(15,4) DEFAULT 0,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(article_id, viewer_id, event_type, date)
+        );
+        CREATE TABLE IF NOT EXISTS article_share_events (
+          id VARCHAR(255) PRIMARY KEY,
+          article_id VARCHAR(64) NOT NULL,
+          user_id VARCHAR(64) NOT NULL,
+          platform VARCHAR(40) DEFAULT 'unknown',
+          date VARCHAR(20) NOT NULL,
+          amount NUMERIC(15,4) DEFAULT 0,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(article_id, user_id, platform, date)
+        );
+      `).catch((e) => console.warn('[article event tables]', e.message));
+    })();
+  }
+  await articleEventTablesPromise;
+}
+
+// Credit the configured submission reward once, notify the author, and mark reward_paid.
+async function creditArticleRewardIfEligible(articleRow: any): Promise<{ article: any; rewardCredited: number }> {
+  let updated = articleRow;
+  let rewardCredited = 0;
+  if (!articleRow || articleRow.reward_paid) return { article: updated, rewardCredited };
+
+  const isUserSubmission = Boolean(articleRow.is_user_submission || articleRow.author_id);
+  const authorId = articleRow.author_id ? String(articleRow.author_id) : null;
+  if (!isUserSubmission || !authorId) return { article: updated, rewardCredited };
+
+  const settings = await getArticleRewardSettings();
+  const reward = settings.rewardPerArticle;
+
+  try {
+    const authorRes = await query('SELECT id, name, email FROM core_users WHERE id = $1 LIMIT 1', [authorId]);
+    if (authorRes.rowCount > 0 && reward > 0) {
+      await WalletService.credit(
+        authorId,
+        reward,
+        'blog',
+        'article_submission_reward',
+        `Approved article reward: ${articleRow.title}`,
+        `article_reward_${articleRow.id}`,
+        { articleId: articleRow.id, slug: articleRow.slug, title: articleRow.title }
+      );
+      rewardCredited = reward;
+    }
+
+    const r2 = await query(
+      `UPDATE articles SET reward_paid = true, reward_amount = $1, reward_paid_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *`,
+      [rewardCredited, articleRow.id]
+    );
+    if (r2.rowCount) updated = r2.rows[0];
+
+    await createNotification({
+      userId: authorId,
+      title: '🎉 Your Article Was Approved & Published',
+      message: rewardCredited > 0
+        ? `Your article "${articleRow.title}" has been approved and published. ${rewardCredited} RWF reward has been credited to your wallet.`
+        : `Your article "${articleRow.title}" has been approved and published.`,
+      type: 'blog_approved',
+      recipientRole: 'user',
+      actionUrl: `/blog/${articleRow.slug}`,
+      metadata: { articleId: articleRow.id, slug: articleRow.slug, rewardAmount: rewardCredited }
+    }).catch(() => {});
+  } catch (err: any) {
+    console.error('Article reward credit error:', err?.message);
+  }
+
+  return { article: updated, rewardCredited };
+}
+
+async function approveArticleAndReward(articleId: any): Promise<{ article: any; rewardCredited: number } | null> {
+  await ensureArticleSchema();
+  const existingRes = await query(
+    'SELECT * FROM articles WHERE id::text = $1 OR slug::text = $1 LIMIT 1',
+    [String(articleId)]
+  );
+  if (!existingRes.rowCount) return null;
+  const existing = existingRes.rows[0];
+
+  const updatedRes = await query(
+    `UPDATE articles SET
+       status = 'published',
+       approved = true,
+       is_public = true,
+       published_at = COALESCE(published_at, CURRENT_TIMESTAMP),
+       updated_at = CURRENT_TIMESTAMP
+     WHERE id = $1 RETURNING *`,
+    [existing.id]
+  );
+  const updated = updatedRes.rows[0];
+  const result = await creditArticleRewardIfEligible(updated);
+  return { article: result.article, rewardCredited: result.rewardCredited };
 }
 
 app.get('/api/blog', async (req, res) => {
@@ -11346,7 +11750,7 @@ app.get('/api/blog', async (req, res) => {
       params.push(statusReq);
       clauses.push(`status = $${params.length}`);
     } else {
-      clauses.push(`status = 'published'`);
+      clauses.push(`status = 'published' AND COALESCE(is_public, true) = true`);
     }
 
     if (category && category.toLowerCase() !== 'all') {
@@ -11370,6 +11774,28 @@ app.get('/api/blog', async (req, res) => {
   }
 });
 
+// Authenticated user's own article submissions (must be declared before /api/blog/:slug)
+app.get('/api/blog/my-submissions', authenticateToken, async (req: AuthenticatedRequest, res) => {
+  try {
+    await ensureArticleSchema();
+    const userId = String(req.user!.id);
+    const result = await query(
+      `SELECT id, title, slug, summary, featured_image_url, category, tags, author_name, status,
+              approved, is_public, is_user_submission, reward_paid, reward_amount, reward_paid_at,
+              submitted_at, views_count, ad_impressions, ad_clicks, ad_earnings, share_count,
+              created_at, updated_at, published_at
+       FROM articles
+       WHERE author_id = $1
+       ORDER BY created_at DESC LIMIT 100`,
+      [userId]
+    ).catch(() => ({ rows: [] as any[] }));
+    const settings = await getArticleRewardSettings();
+    return res.json({ success: true, submissions: result.rows || [], settings });
+  } catch (err: any) {
+    return res.json({ success: true, submissions: [], settings: { rewardPerArticle: 50, shareReward: 5, cpmReward: 500, cpcReward: 5 } });
+  }
+});
+
 app.get('/api/blog/:slug', async (req, res) => {
   try {
     await ensureArticleSchema();
@@ -11379,7 +11805,18 @@ app.get('/api/blog/:slug', async (req, res) => {
     );
     if (result.rowCount === 0) return res.status(404).json({ error: 'Article not found.' });
     const article = result.rows[0];
-    if (String(article.status || '').toLowerCase() !== 'published' && !getStaffUserFromReq(req)) {
+    const isPublished = String(article.status || '').toLowerCase() === 'published' && article.is_public !== false;
+    let isOwner = false;
+    if (!isPublished) {
+      const authHeader = String(req.headers?.authorization || '');
+      if (authHeader.startsWith('Bearer ')) {
+        const decoded = verifyToken(authHeader.slice(7));
+        if (decoded?.id && article.author_id && String(decoded.id) === String(article.author_id)) {
+          isOwner = true;
+        }
+      }
+    }
+    if (!isPublished && !getStaffUserFromReq(req) && !isOwner) {
       return res.status(404).json({ error: 'Article not found.' });
     }
     return res.json({ article });
@@ -11403,12 +11840,16 @@ app.post('/api/blog', authenticateToken, requireStaffRole, async (req: Authentic
     const featured = String(b.featured_image_url || b.featuredImageUrl || '').trim();
     const ogImage = String(b.og_image_url || b.ogImageUrl || featured || '').trim();
 
+    const approved = b.approved !== undefined ? Boolean(b.approved) : status === 'published';
+    const isPublic = b.is_public !== undefined ? Boolean(b.is_public) : true;
     const result = await query(
       `INSERT INTO articles
         (title, slug, summary, content, featured_image_url, category, tags, author_name, status,
-         seo_title, seo_description, seo_keywords, canonical_url, og_image_url, published_at, created_at, updated_at)
+         seo_title, seo_description, seo_keywords, canonical_url, og_image_url, published_at, created_at, updated_at,
+         approved, is_public, is_user_submission)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
-         CASE WHEN $9 = 'published' THEN CURRENT_TIMESTAMP ELSE NULL END, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         CASE WHEN $9 = 'published' THEN CURRENT_TIMESTAMP ELSE NULL END, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
+         $15, $16, false)
        RETURNING *`,
       [
         title,
@@ -11424,13 +11865,145 @@ app.post('/api/blog', authenticateToken, requireStaffRole, async (req: Authentic
         String(b.seo_description || b.summary || '').trim(),
         String(b.seo_keywords || '').trim(),
         String(b.canonical_url || '').trim(),
-        ogImage
+        ogImage,
+        approved,
+        isPublic
       ]
     );
     return res.status(201).json({ success: true, article: result.rows[0] });
   } catch (err: any) {
     console.error('POST /api/blog error:', err?.message);
     return res.status(500).json({ error: err.message || 'Failed to create article.' });
+  }
+});
+
+// User-submitted blog article (goes to admin for review; reward paid on approval)
+app.post('/api/blog/submit', authenticateToken, async (req: AuthenticatedRequest, res) => {
+  try {
+    await ensureArticleSchema();
+    const b = req.body || {};
+    const title = String(b.title || '').trim();
+    const content = sanitizeUserArticleHtml(String(b.content || '').trim());
+    if (!title || !content) {
+      return res.status(400).json({ error: 'Article title and content are required.' });
+    }
+    if (title.length > 240) {
+      return res.status(400).json({ error: 'Title is too long (max 240 characters).' });
+    }
+
+    const userId = String(req.user!.id);
+    const userRow = await query('SELECT id, name, channel_name, avatar_url FROM core_users WHERE id = $1 LIMIT 1', [userId]).catch(() => ({ rowCount: 0, rows: [] as any[] }));
+    const dbUser = userRow.rows[0] || {};
+    const authorName = String(b.author_name || dbUser.channel_name || dbUser.name || req.user?.email || 'Guest Author').trim();
+    const slug = await ensureUniqueArticleSlug(String(b.slug || slugifyArticle(title)));
+    const featured = String(b.featured_image_url || b.featuredImageUrl || '').trim();
+    const ogImage = String(b.og_image_url || b.ogImageUrl || featured || '').trim();
+
+    const result = await query(
+      `INSERT INTO articles
+        (title, slug, summary, content, featured_image_url, category, tags, author_name, author_id, status,
+         seo_title, seo_description, seo_keywords, canonical_url, og_image_url,
+         approved, is_public, is_user_submission, submitted_at, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending_review',$10,$11,$12,$13,$14,false,false,true,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+       RETURNING *`,
+      [
+        title,
+        slug,
+        String(b.summary || '').trim(),
+        content,
+        featured,
+        String(b.category || 'Community News').trim() || 'Community News',
+        normalizeArticleTags(b.tags),
+        authorName,
+        userId,
+        String(b.seo_title || title).trim(),
+        String(b.seo_description || b.summary || '').trim(),
+        String(b.seo_keywords || '').trim(),
+        String(b.canonical_url || '').trim(),
+        ogImage
+      ]
+    );
+    const article = result.rows[0];
+
+    // Notify admins in-app about the new blog submission
+    await createNotification({
+      recipientRole: 'admin',
+      title: '📝 New Blog Article Submitted',
+      message: `${authorName} submitted "${title}" for review.`,
+      type: 'blog_submitted',
+      actionUrl: '/admin/settings?tab=submissions',
+      metadata: { articleId: article.id, slug: article.slug, authorId: userId, authorName, title }
+    }).catch(() => {});
+
+    return res.status(201).json({
+      success: true,
+      article,
+      message: 'Article submitted for review. You will be notified once it is approved and published.'
+    });
+  } catch (err: any) {
+    console.error('POST /api/blog/submit error:', err?.message);
+    return res.status(500).json({ error: err.message || 'Failed to submit article.' });
+  }
+});
+
+// Share & Earn: record an article share and credit sharer (deduplicated per platform/day)
+app.post('/api/blog/:id/share', async (req, res) => {
+  try {
+    await ensureArticleSchema();
+    await ensureArticleEventTables();
+    const ref = String(req.params.id);
+    const artRes = await query('SELECT id, title, slug, author_id FROM articles WHERE id::text = $1 OR slug = $1 LIMIT 1', [ref]).catch(() => ({ rowCount: 0, rows: [] as any[] }));
+    if (!artRes.rowCount) return res.status(404).json({ error: 'Article not found.' });
+    const article = artRes.rows[0];
+    const platform = String(req.body?.platform || 'copy').slice(0, 30).toLowerCase();
+
+    let userId: string | null = null;
+    const authHeader = String(req.headers?.authorization || '');
+    if (authHeader.startsWith('Bearer ')) {
+      const decoded = verifyToken(authHeader.slice(7));
+      if (decoded?.id) userId = String(decoded.id);
+    }
+
+    await query('UPDATE articles SET share_count = COALESCE(share_count, 0) + 1 WHERE id = $1', [article.id]).catch(() => {});
+
+    if (!userId) {
+      return res.json({ success: true, credited: false, amount: 0, reason: 'not_authenticated' });
+    }
+
+    const today = new Date().toISOString().split('T')[0];
+    const dup = await query(
+      'SELECT id FROM article_share_events WHERE article_id = $1 AND user_id = $2 AND platform = $3 AND date = $4 LIMIT 1',
+      [String(article.id), userId, platform, today]
+    ).catch(() => ({ rowCount: 0, rows: [] as any[] }));
+    if (dup.rowCount) {
+      return res.json({ success: true, credited: false, amount: 0, reason: 'already_rewarded_today' });
+    }
+
+    const settings = await getArticleRewardSettings();
+    const reward = settings.shareReward;
+    try {
+      await query(
+        `INSERT INTO article_share_events (id, article_id, user_id, platform, date, amount)
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
+        [`ash_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`, String(article.id), userId, platform, today, reward]
+      );
+      if (reward > 0) {
+        await WalletService.credit(
+          userId,
+          reward,
+          'blog',
+          'article_share_reward',
+          `Share & Earn reward: ${article.title}`,
+          `article_share_${article.id}_${userId}_${platform}_${today}`,
+          { articleId: article.id, platform }
+        );
+      }
+      return res.json({ success: true, credited: reward > 0, amount: reward });
+    } catch (err: any) {
+      return res.json({ success: true, credited: false, amount: 0, reason: err.message });
+    }
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -11458,6 +12031,10 @@ app.put('/api/blog/:id', authenticateToken, requireStaffRole, async (req: Authen
     const featured = String(pick(['featured_image_url', 'featuredImageUrl'], existing.featured_image_url || '') || '').trim();
     const ogImage = String(pick(['og_image_url', 'ogImageUrl'], existing.og_image_url || featured) || '').trim() || featured;
     const status = String(pick(['status'], existing.status || 'published') || 'published').trim();
+    const approved = b.approved !== undefined
+      ? Boolean(b.approved)
+      : (existing.approved !== undefined && existing.approved !== null ? Boolean(existing.approved) : status === 'published');
+    const isPublic = b.is_public !== undefined ? Boolean(b.is_public) : (existing.is_public !== undefined && existing.is_public !== null ? Boolean(existing.is_public) : true);
 
     const result = await query(
       `UPDATE articles SET
@@ -11465,9 +12042,10 @@ app.put('/api/blog/:id', authenticateToken, requireStaffRole, async (req: Authen
          category = $6, tags = $7, author_name = $8, status = $9,
          seo_title = $10, seo_description = $11, seo_keywords = $12,
          canonical_url = $13, og_image_url = $14,
+         approved = $15, is_public = $16,
          published_at = CASE WHEN $9 = 'published' AND published_at IS NULL THEN CURRENT_TIMESTAMP ELSE published_at END,
          updated_at = CURRENT_TIMESTAMP
-       WHERE id = $15 RETURNING *`,
+       WHERE id = $17 RETURNING *`,
       [
         title,
         slug,
@@ -11483,10 +12061,19 @@ app.put('/api/blog/:id', authenticateToken, requireStaffRole, async (req: Authen
         String(pick(['seo_keywords'], existing.seo_keywords || '') || '').trim(),
         String(pick(['canonical_url'], existing.canonical_url || '') || '').trim(),
         ogImage,
+        approved,
+        isPublic,
         existing.id
       ]
     );
-    return res.json({ success: true, article: result.rows[0] });
+    let updatedArticle = result.rows[0];
+    let rewardCredited = 0;
+    if (status.toLowerCase() === 'published' && approved) {
+      const creditResult = await creditArticleRewardIfEligible(updatedArticle);
+      updatedArticle = creditResult.article;
+      rewardCredited = creditResult.rewardCredited;
+    }
+    return res.json({ success: true, article: updatedArticle, rewardCredited });
   } catch (err: any) {
     console.error('PUT /api/blog error:', err?.message);
     return res.status(500).json({ error: err.message || 'Failed to update article.' });
@@ -11498,15 +12085,26 @@ app.patch('/api/blog/:id/status', authenticateToken, requireStaffRole, async (re
     await ensureArticleSchema();
     const { status } = req.body || {};
     if (!status) return res.status(400).json({ error: 'Status is required.' });
+    const nextStatus = String(status);
+    const isPublishing = nextStatus.toLowerCase() === 'published';
     const result = await query(
       `UPDATE articles SET status = $1,
+         approved = CASE WHEN $1 = 'published' THEN true ELSE approved END,
+         is_public = CASE WHEN $1 = 'published' THEN true ELSE is_public END,
          published_at = CASE WHEN $1 = 'published' AND published_at IS NULL THEN CURRENT_TIMESTAMP ELSE published_at END,
          updated_at = CURRENT_TIMESTAMP
        WHERE id::text = $2 OR slug = $2 RETURNING *`,
-      [String(status), String(req.params.id)]
+      [nextStatus, String(req.params.id)]
     );
     if (result.rowCount === 0) return res.status(404).json({ error: 'Article not found.' });
-    return res.json({ success: true, article: result.rows[0] });
+    let updatedArticle = result.rows[0];
+    let rewardCredited = 0;
+    if (isPublishing) {
+      const creditResult = await creditArticleRewardIfEligible(updatedArticle);
+      updatedArticle = creditResult.article;
+      rewardCredited = creditResult.rewardCredited;
+    }
+    return res.json({ success: true, article: updatedArticle, rewardCredited });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -11520,6 +12118,44 @@ app.delete('/api/blog/:id', authenticateToken, requireStaffRole, async (req: Aut
     return res.json({ success: true, message: 'Article deleted successfully.' });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
+  }
+});
+
+// ==================== ADMIN BLOG SUBMISSIONS & APPROVAL ====================
+
+app.get('/api/admin/blog/submissions', authenticateToken, requireAdminRole, async (_req: AuthenticatedRequest, res) => {
+  try {
+    await ensureArticleSchema();
+    const result = await query(
+      `SELECT id, title, slug, summary, featured_image_url, category, tags, author_name, author_id, status,
+              approved, is_public, is_user_submission, reward_paid, reward_amount, reward_paid_at,
+              submitted_at, views_count, ad_impressions, ad_clicks, ad_earnings, share_count,
+              created_at, updated_at, published_at
+       FROM articles
+       WHERE is_user_submission = true OR status = 'pending_review'
+       ORDER BY CASE WHEN status = 'pending_review' THEN 0 ELSE 1 END, created_at DESC LIMIT 200`
+    ).catch(() => ({ rows: [] as any[] }));
+    const settings = await getArticleRewardSettings();
+    return res.json({ success: true, submissions: result.rows || [], settings });
+  } catch (err: any) {
+    return res.json({ success: true, submissions: [], settings: { rewardPerArticle: 50, shareReward: 5, cpmReward: 500, cpcReward: 5 } });
+  }
+});
+
+app.post('/api/admin/blog/:id/approve', authenticateToken, requireStaffRole, async (req: AuthenticatedRequest, res) => {
+  try {
+    const result = await approveArticleAndReward(String(req.params.id));
+    if (!result) return res.status(404).json({ error: 'Article not found.' });
+    return res.json({
+      success: true,
+      article: result.article,
+      rewardCredited: result.rewardCredited,
+      message: result.rewardCredited > 0
+        ? `Article approved and published. ${result.rewardCredited} RWF credited to author's wallet.`
+        : 'Article approved and published.'
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to approve article.' });
   }
 });
 
@@ -11553,7 +12189,11 @@ app.get('/api/settings', async (req, res) => {
       contact_unlock_price: 500,
       kunda_creator_rev_share_pct: 15,
       kunda_message_cost: 50,
-      kunda_free_messages: 3
+      kunda_free_messages: 3,
+      article_submission_reward: 50,
+      article_share_reward: 5,
+      article_cpm_reward: 500,
+      article_cpc_reward: 5
     };
 
     if (rawSysRes && rawSysRes.rows) {

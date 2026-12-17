@@ -5,7 +5,7 @@ import { SmartAdSlot } from '../components/ads/SmartAdSlot';
 import { fetchArticles, fetchCategories } from '../services/api';
 import { trackPageView } from '../analytics/tracker';
 import { Article } from '../types';
-import { Search, Calendar, User, ArrowRight, Eye, Newspaper, Flame, ExternalLink, Sparkles } from 'lucide-react';
+import { Search, Calendar, User, ArrowRight, Eye, Newspaper, Flame, ExternalLink, Sparkles, Edit3 } from 'lucide-react';
 
 export const BlogPage: React.FC = () => {
   const [articles, setArticles] = useState<Article[]>([]);
@@ -106,6 +106,23 @@ export const BlogPage: React.FC = () => {
           </div>
 
           {/* Search Bar & Dynamic Categories Pills */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gradient-to-r from-sky-600 to-indigo-600 rounded-3xl p-4 sm:p-5 text-white shadow-lg">
+            <div>
+              <h2 className="text-base sm:text-lg font-black tracking-tight flex items-center gap-2">
+                <Edit3 className="w-5 h-5" /> Share Your Story &amp; Earn
+              </h2>
+              <p className="text-xs text-sky-100 mt-0.5">
+                Submit a blog article with images. Once approved by our editors, the reward is credited straight to your wallet.
+              </p>
+            </div>
+            <Link
+              to="/blog/submit"
+              className="shrink-0 inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl bg-white text-sky-700 hover:bg-sky-50 font-black text-xs shadow-md transition-all active:scale-95"
+            >
+              <Edit3 className="w-4 h-4" /> Submit Article
+            </Link>
+          </div>
+
           <div className="glass-card rounded-3xl p-6 border border-slate-200/80 shadow-sm space-y-4 bg-white">
             <div className="relative">
               <Search className="w-5 h-5 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />

@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import { SeoHead } from '../components/common/SeoHead';
 import { ArticleAdInjector } from '../components/common/ArticleAdInjector';
 import { SmartAdSlot } from '../components/ads/SmartAdSlot';
+import { ArticleShareBar } from '../components/blog/ArticleShareBar';
 import { CommentSection } from '../components/blog/CommentSection';
 import { fetchArticleBySlug, fetchArticles, incrementArticleViews } from '../services/api';
 import { trackPageView } from '../analytics/tracker';
@@ -15,6 +16,17 @@ export const BlogDetailPage: React.FC = () => {
   const [relatedArticles, setRelatedArticles] = useState<Article[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [shareReward, setShareReward] = useState<number>(5);
+
+  useEffect(() => {
+    fetch('/api/settings')
+      .then((r) => r.json())
+      .then((data) => {
+        const val = Number(data?.system?.article_share_reward);
+        if (Number.isFinite(val) && val >= 0) setShareReward(val);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!slug) return;
@@ -153,11 +165,12 @@ export const BlogDetailPage: React.FC = () => {
             <ArticleAdInjector
               content={article.content}
               className="prose prose-sky max-w-none text-slate-700 leading-relaxed text-base"
+              articleId={article.id}
             />
 
             {/* In-Article Bottom Banner Ad */}
             <div className="my-8">
-              <SmartAdSlot className="w-full" theme="light" minHeight={90} maxHeight={250} label="Sponsored" />
+              <SmartAdSlot className="w-full" theme="light" minHeight={90} maxHeight={250} label="Sponsored" articleId={article.id} />
             </div>
 
             {/* Tags */}
@@ -182,6 +195,15 @@ export const BlogDetailPage: React.FC = () => {
                 <p className="text-xs text-slate-600 mt-0.5">Founder & Lead Developer at NebeluRw Co. Ltd.</p>
               </div>
             </div>
+
+            {/* Share & Earn Bar */}
+            <ArticleShareBar
+              articleId={article.id}
+              title={article.title}
+              slug={article.slug}
+              summary={article.summary}
+              shareReward={shareReward}
+            />
 
           </article>
 

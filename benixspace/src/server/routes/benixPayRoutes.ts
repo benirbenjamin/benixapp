@@ -1135,6 +1135,22 @@ benixPayRouter.post('/api/benixpay/merchant/register', authenticateToken, async 
 
     const result = await BenixPayService.registerMerchant(userId, business_name, business_email, fee_bearer);
 
+    // In-app admin notification for a new Benix Pay merchant registration
+    try {
+      const uRes = await query('SELECT name, email FROM core_users WHERE id = $1 LIMIT 1', [userId]).catch(() => ({ rowCount: 0, rows: [] as any[] }));
+      const who = uRes.rows?.[0]?.name || uRes.rows?.[0]?.email || userEmail || 'A user';
+      await query(
+        `INSERT INTO core_notifications (user_id, title, message, type, recipient_role, action_url, metadata)
+         VALUES (NULL, $1, $2, 'benixpay_registration', 'admin', $3, $4)`,
+        [
+          '💳 New Benix Pay Registration',
+          `${who} registered a Benix Pay merchant account: ${business_name}.`,
+          '/admin/settings?tab=platform',
+          JSON.stringify({ merchantId: result.merchant?.id, userId, businessName: business_name })
+        ]
+      ).catch(() => {});
+    } catch {}
+
     return res.status(201).json({
       success: true,
       merchant: result.merchant,

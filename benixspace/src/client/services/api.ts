@@ -474,7 +474,10 @@ export async function saveArticle(articleData: Partial<Article>, isEdit: boolean
   }
 
   let currentList = getLocalData<Article[]>('benix_articles', INITIAL_ARTICLES);
-  const savedArticle = remote.article;
+  const savedArticle: any = remote.article;
+  if ((remote as any).rewardCredited !== undefined) {
+    savedArticle.rewardCredited = (remote as any).rewardCredited;
+  }
   if (isEdit && articleData.id) {
     const idx = currentList.findIndex((a) => Number(a.id) === Number(articleData.id) || a.slug === String(articleData.slug || ''));
     if (idx !== -1) currentList[idx] = { ...currentList[idx], ...savedArticle };
@@ -777,5 +780,123 @@ export async function banUserIpApi(ip: string) {
 
 export async function incrementArticleViews(slugOrId: number | string) {
   tryRemoteFetch(`/api/blog/${slugOrId}/view`, { method: 'POST' });
+}
+
+// ================= ARTICLE SUBMISSION, REWARDS & SHARE API ================= //
+
+export async function submitBlogArticle(payload: {
+  title: string;
+  summary?: string;
+  content: string;
+  category?: string;
+  tags?: string[] | string;
+  featured_image_url?: string;
+  author_name?: string;
+}) {
+  const token = getAuthToken();
+  const res = await fetch('/api/blog/submit', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || 'Failed to submit article.');
+  }
+  return data;
+}
+
+export async function fetchMyBlogSubmissions(): Promise<{ submissions: Article[]; settings: any }> {
+  const token = getAuthToken();
+  const remote = await tryRemoteFetch<{ submissions: Article[]; settings: any }>('/api/blog/my-submissions', {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined
+  });
+  return {
+    submissions: remote?.submissions || [],
+    settings: remote?.settings || { rewardPerArticle: 50, shareReward: 5, cpmReward: 500, cpcReward: 5 }
+  };
+}
+
+export async function fetchAdminBlogSubmissions(): Promise<{ submissions: Article[]; settings: any }> {
+  const token = getAuthToken();
+  const remote = await tryRemoteFetch<{ submissions: Article[]; settings: any }>('/api/admin/blog/submissions', {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined
+  });
+  return {
+    submissions: remote?.submissions || [],
+    settings: remote?.settings || { rewardPerArticle: 50, shareReward: 5, cpmReward: 500, cpcReward: 5 }
+  };
+}
+
+export async function approveBlogSubmission(articleId: number | string) {
+  const token = getAuthToken();
+  const res = await fetch(`/api/admin/blog/${encodeURIComponent(String(articleId))}/approve`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    }
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || 'Failed to approve article.');
+  return data;
+}
+
+export async function fetchArticleRewardSettings(): Promise<{
+  rewardPerArticle: number;
+  shareReward: number;
+  cpmReward: number;
+  cpcReward: number;
+}> {
+  const token = getAuthToken();
+  const remote = await tryRemoteFetch<{ settings: any }>('/api/admin/settings/articles', {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined
+  });
+  const s = remote?.settings || {};
+  return {
+    rewardPerArticle: Number(s.rewardPerArticle ?? 50),
+    shareReward: Number(s.shareReward ?? 5),
+    cpmReward: Number(s.cpmReward ?? 500),
+    cpcReward: Number(s.cpcReward ?? 5)
+  };
+}
+
+export async function saveArticleRewardSettings(settings: {
+  rewardPerArticle?: number;
+  shareReward?: number;
+  cpmReward?: number;
+  cpcReward?: number;
+}) {
+  const token = getAuthToken();
+  const res = await fetch('/api/admin/settings/articles', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    },
+    body: JSON.stringify(settings)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || 'Failed to save article settings.');
+  return data;
+}
+
+export async function trackArticleShare(articleRef: number | string, platform: string) {
+  const token = getAuthToken();
+  const remote = await tryRemoteFetch<{ success?: boolean; credited?: boolean; amount?: number }>(
+    `/api/blog/${encodeURIComponent(String(articleRef))}/share`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify({ platform })
+    }
+  );
+  return remote || { success: true, credited: false, amount: 0 };
 }
 

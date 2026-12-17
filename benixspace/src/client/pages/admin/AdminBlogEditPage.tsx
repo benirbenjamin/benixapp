@@ -3,7 +3,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { AdminLayout } from '../../components/admin/AdminLayout';
 import { RichTextEditor } from '../../components/admin/RichTextEditor';
 import { SeoAssistantPanel } from '../../components/admin/SeoAssistantPanel';
-import { fetchArticleBySlug, fetchArticles, saveArticle, fetchCategories, addCategory, editCategory } from '../../services/api';
+import { fetchArticleBySlug, fetchArticles, saveArticle, fetchCategories, addCategory, editCategory, getAuthToken } from '../../services/api';
 import { Article } from '../../types';
 import { ArrowLeft, Save, Plus, Edit2, CheckCircle2, AlertCircle, X, FolderPlus } from 'lucide-react';
 
@@ -23,6 +23,8 @@ export const AdminBlogEditPage: React.FC = () => {
     tags: ['NebeluRw', 'Tech'],
     author_name: 'Benir Benjamin',
     status: 'published',
+    approved: true,
+    is_public: true,
     seo_title: '',
     seo_description: '',
     seo_keywords: ''
@@ -230,6 +232,35 @@ export const AdminBlogEditPage: React.FC = () => {
     }
   };
 
+  const handleApproveAndPublish = async () => {
+    setError('');
+    setSuccess('');
+    if (!formData.title || !formData.slug || !formData.content) {
+      setError('Title, Slug, and Content are required before approving.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res: any = await saveArticle({
+        ...formData,
+        status: 'published',
+        approved: true,
+        is_public: true,
+        og_image_url: formData.og_image_url || formData.featured_image_url || ''
+      }, isEdit);
+      if (res?.rewardCredited && Number(res.rewardCredited) > 0) {
+        setSuccess(`Approved & published! ${res.rewardCredited} RWF reward credited to the author's wallet.`);
+      } else {
+        setSuccess('Article approved and published successfully!');
+      }
+      setTimeout(() => navigate('/admin/blog'), 1200);
+    } catch (err: any) {
+      setError(err.message || 'Failed to approve article.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   if (loading) {
     return (
       <AdminLayout>
@@ -258,19 +289,36 @@ export const AdminBlogEditPage: React.FC = () => {
             </div>
           </div>
 
-          <button
-            onClick={handleSave}
-            disabled={saving}
-            className="px-6 py-3 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs shadow-lg shadow-blue-600/30 transition-all flex items-center gap-2"
-          >
-            {saving ? (
-              <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-            ) : (
-              <>
-                <Save className="w-4 h-4" /> Save Article
-              </>
-            )}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleApproveAndPublish}
+              disabled={saving}
+              className="px-5 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/25 transition-all flex items-center gap-2"
+              title="Publish, mark approved & public, and credit author reward"
+            >
+              {saving ? (
+                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              ) : (
+                <>
+                  <CheckCircle2 className="w-4 h-4" /> Approve &amp; Publish
+                </>
+              )}
+            </button>
+            <button
+              onClick={handleSave}
+              disabled={saving}
+              className="px-6 py-3 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs shadow-lg shadow-blue-600/30 transition-all flex items-center gap-2"
+            >
+              {saving ? (
+                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              ) : (
+                <>
+                  <Save className="w-4 h-4" /> Save Article
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         {error && (
@@ -426,14 +474,53 @@ export const AdminBlogEditPage: React.FC = () => {
                   <label className="text-xs font-bold uppercase text-slate-400">Status</label>
                   <select
                     value={formData.status || 'published'}
-                    onChange={(e) => setFormData({ ...formData, status: e.target.value as any })}
+                    onChange={(e) => {
+                      const nextStatus = e.target.value;
+                      setFormData({
+                        ...formData,
+                        status: nextStatus as any,
+                        ...(nextStatus === 'published' ? { approved: true, is_public: true } : {})
+                      });
+                    }}
                     className="w-full p-3 rounded-xl bg-[#1A2234] border border-slate-700 text-white text-xs font-semibold focus:outline-none focus:border-blue-500"
                   >
                     <option value="published" className="bg-slate-900 text-white">Published</option>
+                    <option value="pending_review" className="bg-slate-900 text-white">Pending Review</option>
                     <option value="draft" className="bg-slate-900 text-white">Draft</option>
+                    <option value="rejected" className="bg-slate-900 text-white">Rejected</option>
                   </select>
                 </div>
               </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#1A2234] border border-slate-700 cursor-pointer">
+                  <span className="text-xs font-bold text-slate-300">Approved by Admin</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(formData.approved)}
+                    onChange={(e) => setFormData({ ...formData, approved: e.target.checked })}
+                    className="w-4 h-4 rounded text-emerald-600"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#1A2234] border border-slate-700 cursor-pointer">
+                  <span className="text-xs font-bold text-slate-300">Public (Visible on Blog)</span>
+                  <input
+                    type="checkbox"
+                    checked={formData.is_public !== false}
+                    onChange={(e) => setFormData({ ...formData, is_public: e.target.checked })}
+                    className="w-4 h-4 rounded text-sky-600"
+                  />
+                </label>
+              </div>
+
+              {formData.is_user_submission && (
+                <div className="p-3 rounded-xl bg-emerald-950/40 border border-emerald-500/30 text-[11px] text-emerald-200">
+                  User submission {formData.author_id ? `• Author ID: ${formData.author_id}` : ''}.{' '}
+                  {formData.reward_paid
+                    ? `Reward already paid: ${Number(formData.reward_amount || 0)} RWF.`
+                    : 'Saving as Published + Approved will credit the configured article reward to the author wallet and notify them in-app.'}
+                </div>
+              )}
             </div>
 
           </div>

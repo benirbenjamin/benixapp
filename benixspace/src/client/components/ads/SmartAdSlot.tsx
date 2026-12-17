@@ -19,6 +19,8 @@ interface SmartAdSlotProps {
   variant?: 'banner' | 'card';
   /** How long each ad stays visible before sliding to the next rotation. */
   rotateSeconds?: number;
+  /** When set, ad impressions/clicks earn ad revenue for the article's author. */
+  articleId?: string | number;
 }
 
 type Kind = 'idle' | 'google' | 'custom' | 'hidden';
@@ -33,6 +35,19 @@ const ACTIVE_ADS_TTL_MS = 15000;
 // repeatedly showing a single campaign.
 let globalSlotSequence = 0;
 let globalCustomCursor = 0;
+
+function getArticleAdViewerId(): string {
+  try {
+    let id = localStorage.getItem('benix_visitor_id');
+    if (!id) {
+      id = 'v_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      localStorage.setItem('benix_visitor_id', id);
+    }
+    return id;
+  } catch {
+    return 'anon';
+  }
+}
 
 function removeAdFromCache(adId?: string) {
   if (!adId) {
@@ -151,7 +166,8 @@ export const SmartAdSlot: React.FC<SmartAdSlotProps> = ({
   seed,
   theme = 'dark',
   variant = 'banner',
-  rotateSeconds = 18
+  rotateSeconds = 18,
+  articleId
 }) => {
   const [kind, setKind] = useState<Kind>('idle');
   const [customAd, setCustomAd] = useState<SponsorAdItem | null>(null);
@@ -167,6 +183,21 @@ export const SmartAdSlot: React.FC<SmartAdSlotProps> = ({
   const slotStepRef = useRef<number | null>(null);
   const adsRef = useRef<any[]>([]);
   const trackedRef = useRef<string | null>(null);
+  const googleRewardKeyRef = useRef<string | null>(null);
+
+  const sendArticleAdReward = (type: 'view' | 'click', adType: 'google' | 'custom') => {
+    if (!articleId) return;
+    fetch('/api/ads/record-reward', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        articleId,
+        type,
+        adType,
+        viewerId: getArticleAdViewerId()
+      })
+    }).catch(() => {});
+  };
 
   if (slotStepRef.current === null) {
     slotStepRef.current = globalSlotSequence++;
@@ -309,6 +340,8 @@ export const SmartAdSlot: React.FC<SmartAdSlotProps> = ({
           removeAdFromCache(customAd.id);
           setCustomAd(null);
           setCycle((c) => c + 1);
+        } else {
+          sendArticleAdReward('view', 'custom');
         }
       })
       .catch(() => {});
@@ -331,6 +364,7 @@ export const SmartAdSlot: React.FC<SmartAdSlotProps> = ({
     } catch {
       // ignore tracking failures
     }
+    sendArticleAdReward('click', 'custom');
     if (customAd.targetUrl) {
       window.open(customAd.targetUrl, '_blank', 'noopener,noreferrer');
     }
@@ -369,6 +403,7 @@ export const SmartAdSlot: React.FC<SmartAdSlotProps> = ({
       return (
         <div
           key={`google-${animKey}`}
+          onClick={() => sendArticleAdReward('click', 'google')}
           className={`ad-slot-slide relative w-full overflow-hidden ${shellClass}`}
           style={{ minHeight: isCard ? Math.max(minHeight, 180) : minHeight }}
         >
@@ -388,6 +423,10 @@ export const SmartAdSlot: React.FC<SmartAdSlotProps> = ({
                 if (status === 'filled') {
                   setGoogleFilled(true);
                   setGoogleUnfilled(false);
+                  if (articleId && googleRewardKeyRef.current !== String(animKey)) {
+                    googleRewardKeyRef.current = String(animKey);
+                    sendArticleAdReward('view', 'google');
+                  }
                 } else {
                   setGoogleUnfilled(true);
                 }

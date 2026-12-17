@@ -233,20 +233,29 @@ export const ActionNotificationProvider: React.FC<{ children: React.ReactNode }>
           const isWithdrawal = n.type === 'withdrawal';
           const isTransfer = n.type === 'transfer';
           const isChat = n.type === 'chat';
+          const isBlogApproved = n.type === 'blog_approved';
+          const isBlogSubmitted = n.type === 'blog_submitted';
+          const isBenixPayRegistration = n.type === 'benixpay_registration';
 
           let category: InAppActionItem['category'] = 'system';
           if (isDeposit || isWithdrawal || isTransfer) category = 'wallet';
           else if (isChat) category = 'inbox';
+          else if (isBlogApproved) category = 'reward';
 
           let defaultRoute = '/dashboard#wallet';
           if (n.action_url) defaultRoute = n.action_url;
           else if (isWithdrawal && isAdmin) defaultRoute = '/admin#withdrawals';
           else if (isDeposit && isAdmin) defaultRoute = '/admin#withdrawals';
+          else if (isBlogSubmitted && isAdmin) defaultRoute = '/admin/settings?tab=submissions';
+          else if (isBenixPayRegistration && isAdmin) defaultRoute = '/admin/settings?tab=platform';
 
           let defaultActionLabel = 'View';
           if (isDeposit) defaultActionLabel = 'View Wallet';
           else if (isWithdrawal) defaultActionLabel = isAdmin ? 'Review Payout' : 'View Payout';
           else if (n.type === 'user_registered') defaultActionLabel = 'View Users';
+          else if (isBlogSubmitted) defaultActionLabel = 'Review Article';
+          else if (isBlogApproved) defaultActionLabel = 'Read Article';
+          else if (isBenixPayRegistration) defaultActionLabel = 'View Benix Pay';
 
           const timeAgo = formatTimeAgo(n.created_at);
           const isUnread = !n.is_read && !readIds.includes(sId) && !readIds.includes(String(n.id));

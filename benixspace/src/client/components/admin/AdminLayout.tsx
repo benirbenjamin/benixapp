@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { removeAuthToken } from '../../services/api';
 import { useInAppActions } from '../../context/ActionNotificationContext';
+import { AdminBadgeProvider, useAdminBadges } from '../../context/AdminBadgeContext';
 import { NotificationTray } from '../modals/NotificationTray';
 import {
   LayoutDashboard, Layers, FileText, BarChart3, SearchCheck, ArrowUpRight,
@@ -13,11 +14,18 @@ interface AdminLayoutProps {
   children: React.ReactNode;
 }
 
-export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
+export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => (
+  <AdminBadgeProvider>
+    <AdminLayoutInner>{children}</AdminLayoutInner>
+  </AdminBadgeProvider>
+);
+
+const AdminLayoutInner: React.FC<AdminLayoutProps> = ({ children }) => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [customLogo, setCustomLogo] = useState<string>('/logo.png');
   const { notificationBadgeCount } = useInAppActions();
+  const { badges, settingsTotal, markSeen } = useAdminBadges();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -63,6 +71,22 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
     { name: 'Platform Settings & Variables', path: '/admin/settings', icon: Settings },
     { name: 'My Profile & Security', path: '/admin/profile', icon: UserCheck },
   ];
+
+  const getNavBadge = (path: string): number => {
+    if (path === '/admin/users') return badges.users;
+    if (path === '/admin#benixpay') return badges.benixpay;
+    if (path === '/admin#withdrawals') return badges.withdrawals;
+    if (path === '/admin/blog') return badges.blog_submissions;
+    if (path === '/admin/settings' || path === '/admin/settings/company') return settingsTotal;
+    return 0;
+  };
+
+  const handleNavSeen = (path: string) => {
+    if (path === '/admin/users') markSeen(['users']);
+    if (path === '/admin#benixpay') markSeen(['benixpay']);
+    if (path === '/admin#withdrawals') markSeen(['withdrawals']);
+    if (path === '/admin/blog') markSeen(['blog_submissions']);
+  };
 
   const isActive = (path: string) => {
     if (path.includes('#')) {
@@ -130,18 +154,31 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
             </span>
             {coreNavItems.map((item) => {
               const Icon = item.icon;
+              const dynBadge = getNavBadge(item.path);
               return (
                 <Link
                   key={item.path}
                   to={item.path}
-                  className={`flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
+                  onClick={() => handleNavSeen(item.path)}
+                  className={`flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
                     isActive(item.path)
                       ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
                       : 'text-slate-400 hover:bg-[#161D2E] hover:text-white'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.name}</span>
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.name}</span>
+                  </span>
+                  {dynBadge > 0 ? (
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center shrink-0 shadow">
+                      {dynBadge > 99 ? '99+' : dynBadge}
+                    </span>
+                  ) : item.badge ? (
+                    <span className="text-[9px] px-1.5 py-0.5 rounded-md bg-blue-500/20 text-blue-300 font-bold shrink-0">
+                      {item.badge}
+                    </span>
+                  ) : null}
                 </Link>
               );
             })}
@@ -185,18 +222,27 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
             </span>
             {configNavItems.map((item) => {
               const Icon = item.icon;
+              const dynBadge = getNavBadge(item.path);
               return (
                 <Link
                   key={item.path}
                   to={item.path}
-                  className={`flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
+                  onClick={() => handleNavSeen(item.path)}
+                  className={`flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
                     isActive(item.path)
                       ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
                       : 'text-slate-400 hover:bg-[#161D2E] hover:text-white'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.name}</span>
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.name}</span>
+                  </span>
+                  {dynBadge > 0 && (
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center shrink-0 shadow">
+                      {dynBadge > 99 ? '99+' : dynBadge}
+                    </span>
+                  )}
                 </Link>
               );
             })}
@@ -283,17 +329,25 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
             </span>
             {coreNavItems.map((item) => {
               const Icon = item.icon;
+              const dynBadge = getNavBadge(item.path);
               return (
                 <Link
                   key={item.path}
                   to={item.path}
-                  onClick={() => setSidebarOpen(false)}
-                  className={`flex items-center gap-3 px-4 py-2.5 rounded-xl text-xs font-semibold ${
+                  onClick={() => { setSidebarOpen(false); handleNavSeen(item.path); }}
+                  className={`flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl text-xs font-semibold ${
                     isActive(item.path) ? 'bg-blue-600 text-white' : 'text-slate-400 hover:bg-slate-800'
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
-                  <span>{item.name}</span>
+                  <span className="flex items-center gap-3">
+                    <Icon className="w-4 h-4" />
+                    <span>{item.name}</span>
+                  </span>
+                  {dynBadge > 0 && (
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center">
+                      {dynBadge > 99 ? '99+' : dynBadge}
+                    </span>
+                  )}
                 </Link>
               );
             })}
@@ -334,17 +388,25 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
             </span>
             {configNavItems.map((item) => {
               const Icon = item.icon;
+              const dynBadge = getNavBadge(item.path);
               return (
                 <Link
                   key={item.path}
                   to={item.path}
-                  onClick={() => setSidebarOpen(false)}
-                  className={`flex items-center gap-3 px-4 py-2.5 rounded-xl text-xs font-semibold ${
+                  onClick={() => { setSidebarOpen(false); handleNavSeen(item.path); }}
+                  className={`flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl text-xs font-semibold ${
                     isActive(item.path) ? 'bg-blue-600 text-white' : 'text-slate-400 hover:bg-slate-800'
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
-                  <span>{item.name}</span>
+                  <span className="flex items-center gap-3">
+                    <Icon className="w-4 h-4" />
+                    <span>{item.name}</span>
+                  </span>
+                  {dynBadge > 0 && (
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center">
+                      {dynBadge > 99 ? '99+' : dynBadge}
+                    </span>
+                  )}
                 </Link>
               );
             })}

@@ -1,17 +1,43 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { AdminLayout } from '../../components/admin/AdminLayout';
-import { fetchCompanySettings, updateCompanySettings, getAuthToken } from '../../services/api';
+import {
+  fetchCompanySettings,
+  updateCompanySettings,
+  getAuthToken,
+  fetchAdminBlogSubmissions,
+  approveBlogSubmission,
+  fetchArticleRewardSettings,
+  saveArticleRewardSettings
+} from '../../services/api';
+import { useAdminBadges } from '../../context/AdminBadgeContext';
 import { applyBrandingToDocument, getStoredBranding } from '../../utils/branding';
 import {
   Settings, Save, Zap, CheckSquare, Search, CheckCircle2, AlertCircle, Building2, User, Mail, Phone,
   MapPin, ShieldCheck, Tv, Radio, Heart, Music, ShoppingBag, Dices, Calculator,
   Database, Send, Upload, Image, HardDrive, DollarSign, Globe, ExternalLink,
-  Layers, RefreshCw, Eye, Sparkles, Check, Film, Plus, Trash2, X
+  Layers, RefreshCw, Eye, Sparkles, Check, Film, Plus, Trash2, X, FileText, Users, CreditCard, Edit
 } from 'lucide-react';
 
 export const AdminSettingsPage: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'branding' | 'contacts' | 'adsense' | 'smm' | 'drive' | 'pawapay' | 'flutterwave' | 'email' | 'modules' | 'database'>('branding');
+  const [searchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState<'branding' | 'contacts' | 'adsense' | 'smm' | 'drive' | 'pawapay' | 'flutterwave' | 'email' | 'modules' | 'database' | 'submissions' | 'platform'>('branding');
+
+  const { badges, markSeen, refresh: refreshBadges } = useAdminBadges();
+
+  // Article submissions, rewards & monetization settings
+  const [articleSettings, setArticleSettings] = useState({
+    rewardPerArticle: 50,
+    shareReward: 5,
+    cpmReward: 500,
+    cpcReward: 5
+  });
+  const [submissions, setSubmissions] = useState<any[]>([]);
+  const [submissionsLoading, setSubmissionsLoading] = useState(false);
+  const [approvingSubmissionId, setApprovingSubmissionId] = useState<string | null>(null);
+  const [platformUsers, setPlatformUsers] = useState<any[]>([]);
+  const [benixPayMerchants, setBenixPayMerchants] = useState<any[]>([]);
+  const [platformLoading, setPlatformLoading] = useState(false);
 
   // 1. Branding & Image Assets
   const [branding, setBranding] = useState({
@@ -475,6 +501,106 @@ export const AdminSettingsPage: React.FC = () => {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
+  const tabFeatureMap: Record<string, string[]> = {
+    submissions: ['blog_submissions'],
+    platform: ['users', 'benixpay'],
+    adsense: ['ad_campaigns'],
+    smm: ['smm_orders'],
+    contacts: ['messages'],
+    email: ['messages'],
+    modules: ['users']
+  };
+
+  const loadSubmissions = async () => {
+    setSubmissionsLoading(true);
+    try {
+      const data = await fetchAdminBlogSubmissions();
+      setSubmissions(data.submissions || []);
+      if (data.settings) {
+        setArticleSettings({
+          rewardPerArticle: Number(data.settings.rewardPerArticle ?? 50),
+          shareReward: Number(data.settings.shareReward ?? 5),
+          cpmReward: Number(data.settings.cpmReward ?? 500),
+          cpcReward: Number(data.settings.cpcReward ?? 5)
+        });
+      }
+    } catch {
+      // ignore
+    } finally {
+      setSubmissionsLoading(false);
+    }
+  };
+
+  const loadPlatformData = async () => {
+    setPlatformLoading(true);
+    const token = getAuthToken();
+    if (!token) {
+      setPlatformLoading(false);
+      return;
+    }
+    try {
+      const [uRes, mRes] = await Promise.all([
+        fetch('/api/admin/users', { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()).catch(() => ({})),
+        fetch('/api/benixpay/admin/merchants', { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.json()).catch(() => ({}))
+      ]);
+      setPlatformUsers(Array.isArray(uRes?.users) ? uRes.users : []);
+      setBenixPayMerchants(Array.isArray(mRes?.merchants) ? mRes.merchants : []);
+    } catch {
+      // ignore
+    } finally {
+      setPlatformLoading(false);
+    }
+  };
+
+  const handleTabSelect = (tabKey: string) => {
+    setActiveTab(tabKey as any);
+    const features = tabFeatureMap[tabKey];
+    if (features?.length) {
+      markSeen(features).catch(() => {});
+    }
+  };
+
+  const handleApproveSubmission = async (sub: any) => {
+    if (!window.confirm(`Approve and publish "${sub.title}" and credit the author reward?`)) return;
+    setApprovingSubmissionId(String(sub.id));
+    try {
+      const res = await approveBlogSubmission(sub.id);
+      setSuccess(res?.message || 'Article approved and published.');
+      setTimeout(() => setSuccess(''), 5000);
+      await loadSubmissions();
+      await refreshBadges();
+    } catch (err: any) {
+      setError(err.message || 'Failed to approve submission.');
+      setTimeout(() => setError(''), 5000);
+    } finally {
+      setApprovingSubmissionId(null);
+    }
+  };
+
+  const urlTab = String(searchParams.get('tab') || '').toLowerCase();
+
+  useEffect(() => {
+    if (urlTab && ['branding', 'contacts', 'adsense', 'smm', 'drive', 'pawapay', 'flutterwave', 'email', 'modules', 'database', 'submissions', 'platform'].includes(urlTab)) {
+      setActiveTab(urlTab as any);
+      const features = tabFeatureMap[urlTab];
+      if (features?.length) markSeen(features).catch(() => {});
+    }
+  }, [urlTab]);
+
+  useEffect(() => {
+    if (activeTab === 'submissions') {
+      loadSubmissions();
+    } else if (activeTab === 'platform') {
+      loadPlatformData();
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    fetchArticleRewardSettings()
+      .then((s) => setArticleSettings(s))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     // Load local storage custom logo & settings
     const storedBranding = getStoredBranding();
@@ -502,6 +628,14 @@ export const AdminSettingsPage: React.FC = () => {
           if (p.drive) setDrive((d) => ({ ...d, ...p.drive }));
           if (p.modules) setModules((m) => ({ ...m, ...p.modules }));
           if (p.emailConfig) setEmailConfig((e) => ({ ...e, ...p.emailConfig }));
+          if (p.articles) {
+            setArticleSettings((a) => ({
+              rewardPerArticle: Number(p.articles.rewardPerArticle ?? a.rewardPerArticle),
+              shareReward: Number(p.articles.shareReward ?? a.shareReward),
+              cpmReward: Number(p.articles.cpmReward ?? a.cpmReward),
+              cpcReward: Number(p.articles.cpcReward ?? a.cpcReward)
+            }));
+          }
         }
         if (data?.company) {
           const comp = data.company;
@@ -692,7 +826,7 @@ export const AdminSettingsPage: React.FC = () => {
 
     try {
       // 1. Save in local storage for fast client sync
-      const completeConfig = { branding, contacts, adsense, drive, modules, emailConfig };
+      const completeConfig = { branding, contacts, adsense, drive, modules, emailConfig, articles: articleSettings };
       localStorage.setItem('benix_platform_settings', JSON.stringify(completeConfig));
       localStorage.setItem('benix_platform_logo', branding.logo_url || '/logo.png');
       localStorage.setItem('benix_platform_favicon', branding.favicon_url || '/favicon.png');
@@ -713,7 +847,8 @@ export const AdminSettingsPage: React.FC = () => {
             adsense,
             drive,
             modules,
-            emailConfig
+            emailConfig,
+            articles: articleSettings
           })
         }).catch(() => {});
 
@@ -741,6 +876,13 @@ export const AdminSettingsPage: React.FC = () => {
             minWatchHours: Number(modules.creator_watch_hours_goal) || 300,
             minSubscribers: Number(modules.creator_subscribers_goal) || 30
           })
+        }).catch(() => {});
+
+        await saveArticleRewardSettings({
+          rewardPerArticle: Number(articleSettings.rewardPerArticle) || 0,
+          shareReward: Number(articleSettings.shareReward) || 0,
+          cpmReward: Number(articleSettings.cpmReward) || 0,
+          cpcReward: Number(articleSettings.cpcReward) || 0
         }).catch(() => {});
       }
 
@@ -808,6 +950,8 @@ export const AdminSettingsPage: React.FC = () => {
   const tabs = [
     { key: 'branding', label: 'Logo & Branding', icon: Image },
     { key: 'contacts', label: 'Contacts & Dynamic Footer', icon: Phone },
+    { key: 'submissions', label: 'Blog Submissions & Rewards', icon: FileText },
+    { key: 'platform', label: 'Users & Benix Pay', icon: Users },
     { key: 'adsense', label: 'Google AdSense Monetization', icon: DollarSign },
     { key: 'smm', label: 'Buy Views on youtube and more (SMM)', icon: Zap },
     { key: 'drive', label: 'Google Drive Multi-Storage', icon: HardDrive },
@@ -817,6 +961,19 @@ export const AdminSettingsPage: React.FC = () => {
     { key: 'modules', label: 'All Apps Control & Configuration', icon: Building2 },
     { key: 'database', label: 'Neon Database Health', icon: Database },
   ];
+
+  const getTabBadge = (tabKey: string): number => {
+    switch (tabKey) {
+      case 'submissions': return badges.blog_submissions;
+      case 'platform': return badges.platform;
+      case 'adsense': return badges.ad_campaigns;
+      case 'smm': return badges.smm_orders;
+      case 'contacts': return badges.messages;
+      case 'email': return badges.messages;
+      case 'modules': return badges.users;
+      default: return 0;
+    }
+  };
 
   return (
     <AdminLayout>
@@ -865,11 +1022,12 @@ export const AdminSettingsPage: React.FC = () => {
           {tabs.map((t) => {
             const Icon = t.icon;
             const isCurrent = activeTab === t.key;
+            const badgeCount = getTabBadge(t.key);
             return (
               <button
                 key={t.key}
                 type="button"
-                onClick={() => setActiveTab(t.key as any)}
+                onClick={() => handleTabSelect(t.key)}
                 className={`px-4 py-2.5 rounded-2xl text-xs font-bold transition-all flex items-center gap-2 ${
                   isCurrent
                     ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
@@ -878,6 +1036,11 @@ export const AdminSettingsPage: React.FC = () => {
               >
                 <Icon className="w-4 h-4" />
                 <span>{t.label}</span>
+                {badgeCount > 0 && (
+                  <span className={`min-w-[18px] h-[18px] px-1 rounded-full text-[9px] font-black flex items-center justify-center ${isCurrent ? 'bg-white text-blue-700' : 'bg-rose-600 text-white animate-pulse'}`}>
+                    {badgeCount > 99 ? '99+' : badgeCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -1151,6 +1314,274 @@ export const AdminSettingsPage: React.FC = () => {
                       onChange={(e) => setContacts({ ...contacts, facebook_url: e.target.value })}
                       className="w-full px-3 py-2 rounded-xl bg-[#1A2234] border border-slate-800 text-white text-xs font-mono"
                     />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: BLOG SUBMISSIONS & REWARDS */}
+          {activeTab === 'submissions' && (
+            <div className="rounded-3xl p-6 sm:p-8 border border-slate-800 bg-[#131926] shadow-xl space-y-6">
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                <div>
+                  <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+                    <FileText className="w-5 h-5 text-sky-400" /> Blog Submissions &amp; Article Rewards
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Review user-submitted articles, edit &amp; approve them, and configure the wallet reward paid on approval (default 50 RWF).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadSubmissions}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-2 border border-slate-700"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${submissionsLoading ? 'animate-spin' : ''}`} /> Refresh
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 rounded-2xl bg-slate-900/80 border border-slate-800">
+                  <label className="text-slate-300 block mb-1 font-bold">Article Approval Reward (RWF)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={articleSettings.rewardPerArticle}
+                    onChange={(e) => setArticleSettings({ ...articleSettings, rewardPerArticle: e.target.value === '' ? 0 : Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-xl bg-[#1A2234] border border-slate-700 text-emerald-400 font-black text-sm"
+                  />
+                  <span className="text-[10px] text-slate-400 mt-1 block">Paid once when admin approves the article (default 50 RWF)</span>
+                </div>
+                <div className="p-3 rounded-2xl bg-slate-900/80 border border-slate-800">
+                  <label className="text-slate-300 block mb-1 font-bold">Share &amp; Earn Reward (RWF)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={articleSettings.shareReward}
+                    onChange={(e) => setArticleSettings({ ...articleSettings, shareReward: e.target.value === '' ? 0 : Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-xl bg-[#1A2234] border border-slate-700 text-amber-400 font-black text-sm"
+                  />
+                  <span className="text-[10px] text-slate-400 mt-1 block">Paid per platform per day when users share an article</span>
+                </div>
+                <div className="p-3 rounded-2xl bg-slate-900/80 border border-slate-800">
+                  <label className="text-slate-300 block mb-1 font-bold">Article Ad CPM Reward (RWF / 1,000 views)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={articleSettings.cpmReward}
+                    onChange={(e) => setArticleSettings({ ...articleSettings, cpmReward: e.target.value === '' ? 0 : Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-xl bg-[#1A2234] border border-slate-700 text-sky-400 font-black text-sm"
+                  />
+                  <span className="text-[10px] text-slate-400 mt-1 block">Credited per ad impression on approved articles by monetized authors</span>
+                </div>
+                <div className="p-3 rounded-2xl bg-slate-900/80 border border-slate-800">
+                  <label className="text-slate-300 block mb-1 font-bold">Article Ad CPC Reward (RWF / click)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={articleSettings.cpcReward}
+                    onChange={(e) => setArticleSettings({ ...articleSettings, cpcReward: e.target.value === '' ? 0 : Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-xl bg-[#1A2234] border border-slate-700 text-purple-400 font-black text-sm"
+                  />
+                  <span className="text-[10px] text-slate-400 mt-1 block">Credited per ad click on approved articles</span>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-black uppercase tracking-wider text-slate-300">Submitted Articles Queue</h4>
+                  <span className="text-[11px] text-slate-400">{submissions.filter((s) => s.status === 'pending_review').length} pending review</span>
+                </div>
+
+                {submissionsLoading ? (
+                  <div className="py-10 text-center text-xs text-slate-400 font-semibold">Loading submissions...</div>
+                ) : submissions.length === 0 ? (
+                  <div className="py-10 rounded-2xl border border-dashed border-slate-700 text-center text-xs text-slate-400">
+                    No user submissions yet.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {submissions.map((sub) => {
+                      const st = String(sub.status || '').toLowerCase();
+                      const isPending = st === 'pending_review';
+                      return (
+                        <div key={sub.id} className="rounded-2xl border border-slate-800 bg-[#0F141F] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                          <div className="flex items-start gap-3 min-w-0">
+                            <img
+                              src={sub.featured_image_url || 'https://i.postimg.cc/85zP6mK2/benix-tv-cover.jpg'}
+                              alt={sub.title}
+                              className="w-16 h-16 rounded-xl object-cover border border-slate-700 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className={`text-[10px] px-2 py-0.5 rounded-full font-black uppercase border ${
+                                  st === 'published'
+                                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                    : st === 'rejected'
+                                    ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                                    : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                                }`}>
+                                  {st === 'pending_review' ? 'Pending Review' : st === 'published' ? 'Published' : st || 'Pending'}
+                                </span>
+                                {sub.reward_paid ? (
+                                  <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+                                    Reward Paid: {Number(sub.reward_amount || 0)} RWF
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-slate-800 text-slate-300 border border-slate-700">
+                                    Reward: {articleSettings.rewardPerArticle} RWF
+                                  </span>
+                                )}
+                              </div>
+                              <h5 className="text-sm font-extrabold text-white mt-1 truncate">{sub.title}</h5>
+                              <p className="text-[11px] text-slate-400 mt-0.5">
+                                By {sub.author_name || 'User'} • {sub.category} • {new Date(sub.created_at || sub.submitted_at || Date.now()).toLocaleDateString()}
+                              </p>
+                              <p className="text-[11px] text-slate-500 mt-0.5">
+                                Views: {Number(sub.views_count || 0)} • Ad impressions: {Number(sub.ad_impressions || 0)} • Clicks: {Number(sub.ad_clicks || 0)} • Ad earnings: {Number(sub.ad_earnings || 0).toFixed(2)} RWF
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <Link
+                              to={`/admin/blog/edit/${sub.id}`}
+                              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-blue-600 text-slate-200 hover:text-white text-[11px] font-bold flex items-center gap-1.5 border border-slate-700"
+                            >
+                              <Edit className="w-3.5 h-3.5" /> Edit Article
+                            </Link>
+                            {isPending && (
+                              <button
+                                type="button"
+                                disabled={approvingSubmissionId === String(sub.id)}
+                                onClick={() => handleApproveSubmission(sub)}
+                                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black flex items-center gap-1.5 shadow-md disabled:opacity-60"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                {approvingSubmissionId === String(sub.id) ? 'Approving...' : 'Approve & Pay'}
+                              </button>
+                            )}
+                            {st === 'published' && (
+                              <Link
+                                to={`/blog/${sub.slug}`}
+                                target="_blank"
+                                className="px-3.5 py-2 rounded-xl bg-sky-600/20 text-sky-400 hover:bg-sky-600 hover:text-white text-[11px] font-bold flex items-center gap-1.5 border border-sky-500/30"
+                              >
+                                <Eye className="w-3.5 h-3.5" /> View
+                              </Link>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB: NEW USERS & BENIX PAY REGISTRATIONS */}
+          {activeTab === 'platform' && (
+            <div className="rounded-3xl p-6 sm:p-8 border border-slate-800 bg-[#131926] shadow-xl space-y-6">
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                <div>
+                  <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+                    <Users className="w-5 h-5 text-purple-400" /> Users Joined &amp; Benix Pay Registrations
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    See who recently joined the platform and who registered for Benix Pay.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadPlatformData}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-2 border border-slate-700"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${platformLoading ? 'animate-spin' : ''}`} /> Refresh
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-4 rounded-2xl bg-purple-500/10 border border-purple-500/30">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-purple-300">New Users</span>
+                  <div className="text-2xl font-black text-white">{badges.users}</div>
+                  <span className="text-[11px] text-slate-400">since you last viewed this tab</span>
+                </div>
+                <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-emerald-300">New Benix Pay Registrations</span>
+                  <div className="text-2xl font-black text-white">{badges.benixpay}</div>
+                  <span className="text-[11px] text-slate-400">new merchant accounts</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="space-y-3">
+                  <h4 className="text-xs font-black uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                    <User className="w-4 h-4 text-purple-400" /> Recently Joined Users
+                  </h4>
+                  <div className="rounded-2xl border border-slate-800 overflow-hidden">
+                    {platformLoading ? (
+                      <div className="p-6 text-center text-xs text-slate-400">Loading users...</div>
+                    ) : platformUsers.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-500">No users yet.</div>
+                    ) : (
+                      <div className="divide-y divide-slate-800 max-h-96 overflow-y-auto">
+                        {platformUsers.slice(0, 30).map((u: any) => (
+                          <div key={u.id} className="p-3 flex items-center justify-between gap-3 text-xs">
+                            <div className="min-w-0">
+                              <div className="font-bold text-white truncate">{u.name || 'Unnamed User'}</div>
+                              <div className="text-[11px] text-slate-400 truncate">{u.email}</div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-bold">{u.role || 'user'}</span>
+                              <div className="text-[10px] text-slate-500 mt-0.5">
+                                {u.created_at ? new Date(u.created_at).toLocaleDateString() : '-'}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <h4 className="text-xs font-black uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                    <CreditCard className="w-4 h-4 text-emerald-400" /> Benix Pay Merchants
+                  </h4>
+                  <div className="rounded-2xl border border-slate-800 overflow-hidden">
+                    {platformLoading ? (
+                      <div className="p-6 text-center text-xs text-slate-400">Loading merchants...</div>
+                    ) : benixPayMerchants.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-500">No Benix Pay registrations yet.</div>
+                    ) : (
+                      <div className="divide-y divide-slate-800 max-h-96 overflow-y-auto">
+                        {benixPayMerchants.slice(0, 30).map((m: any) => (
+                          <div key={m.id} className="p-3 flex items-center justify-between gap-3 text-xs">
+                            <div className="min-w-0">
+                              <div className="font-bold text-white truncate">{m.business_name || 'Merchant'}</div>
+                              <div className="text-[11px] text-slate-400 truncate">{m.business_email || m.user_id}</div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                                m.kyc_status === 'approved'
+                                  ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                                  : 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
+                              }`}>
+                                {m.kyc_status || 'pending'}
+                              </span>
+                              <div className="text-[10px] text-slate-500 mt-0.5">
+                                {m.created_at ? new Date(m.created_at).toLocaleDateString() : '-'}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

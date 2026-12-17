@@ -119,10 +119,13 @@ export class WalletService {
         'contact_unlock_royalty',
         'ad_revenue',
         'ad_impression_credit',
+        'ad_click_credit',
         'referral_earning',
         'benixpay_settlement',
         'merchant_settlement',
-        'story_view_reward'
+        'story_view_reward',
+        'article_submission_reward',
+        'article_share_reward'
       ].includes(type);
 
       const newTotalEarnings = isEarningType

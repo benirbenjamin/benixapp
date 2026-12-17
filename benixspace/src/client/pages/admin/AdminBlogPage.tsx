@@ -50,7 +50,10 @@ export const AdminBlogPage: React.FC = () => {
 
   const handleApproveArticle = async (id: number) => {
     try {
-      await updateArticleStatus(id, 'published');
+      const res: any = await updateArticleStatus(id, 'published');
+      if (res?.rewardCredited && Number(res.rewardCredited) > 0) {
+        alert(`Article approved & published. ${res.rewardCredited} RWF reward credited to the author wallet.`);
+      }
       loadData();
     } catch (err: any) {
       alert(err.message || 'Failed to approve article.');

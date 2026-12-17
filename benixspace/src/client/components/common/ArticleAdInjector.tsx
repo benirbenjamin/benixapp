@@ -6,6 +6,7 @@ interface ArticleAdInjectorProps {
   slot?: string;
   className?: string;
   theme?: 'dark' | 'light';
+  articleId?: string | number;
 }
 
 export const ArticleAdInjector: React.FC<ArticleAdInjectorProps> = ({
@@ -13,6 +14,7 @@ export const ArticleAdInjector: React.FC<ArticleAdInjectorProps> = ({
   slot,
   className = '',
   theme = 'light',
+  articleId,
 }) => {
   if (!content) return null;
 
@@ -23,9 +25,9 @@ export const ArticleAdInjector: React.FC<ArticleAdInjectorProps> = ({
   if (blocks.length <= 4) {
     return (
       <div className={`article-content space-y-6 ${className}`}>
-        <SmartAdSlot slot={slot} format="auto" className="my-6" theme={theme} label="Sponsored" />
+        <SmartAdSlot slot={slot} format="auto" className="my-6" theme={theme} label="Sponsored" articleId={articleId} />
         <div dangerouslySetInnerHTML={{ __html: content }} />
-        <SmartAdSlot slot={slot} format="auto" className="my-6" theme={theme} label="Sponsored" />
+        <SmartAdSlot slot={slot} format="auto" className="my-6" theme={theme} label="Sponsored" articleId={articleId} />
       </div>
     );
   }
@@ -54,7 +56,7 @@ export const ArticleAdInjector: React.FC<ArticleAdInjectorProps> = ({
       if (blockCounter === 2 || blockCounter === 5 || blockCounter === 8) {
         elements.push(
           <div key={`ad-inj-${blockCounter}`} className="my-8 flex justify-center w-full">
-            <SmartAdSlot slot={slot} format="auto" className="w-full max-w-3xl" theme={theme} label="Sponsored" />
+            <SmartAdSlot slot={slot} format="auto" className="w-full max-w-3xl" theme={theme} label="Sponsored" articleId={articleId} />
           </div>
         );
       }
@@ -74,12 +76,12 @@ export const ArticleAdInjector: React.FC<ArticleAdInjectorProps> = ({
   return (
     <div className={`article-content space-y-6 ${className}`}>
       {/* Top Article Ad */}
-      <SmartAdSlot slot={slot} format="auto" className="my-6 w-full" theme={theme} label="Sponsored" />
+      <SmartAdSlot slot={slot} format="auto" className="my-6 w-full" theme={theme} label="Sponsored" articleId={articleId} />
 
       {elements}
 
       {/* Bottom Article Ad */}
-      <SmartAdSlot slot={slot} format="auto" className="my-6 w-full" theme={theme} label="Sponsored" />
+      <SmartAdSlot slot={slot} format="auto" className="my-6 w-full" theme={theme} label="Sponsored" articleId={articleId} />
     </div>
   );
 };

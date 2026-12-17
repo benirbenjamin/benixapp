@@ -56,6 +56,7 @@ const ServicesPage = lazyNamed(() => import('./client/pages/ServicesPage'), 'Ser
 const AboutPage = lazyNamed(() => import('./client/pages/AboutPage'), 'AboutPage');
 const BlogPage = lazyNamed(() => import('./client/pages/BlogPage'), 'BlogPage');
 const BlogDetailPage = lazyNamed(() => import('./client/pages/BlogDetailPage'), 'BlogDetailPage');
+const SubmitBlogPage = lazyNamed(() => import('./client/pages/SubmitBlogPage'), 'SubmitBlogPage');
 const ContactPage = lazyNamed(() => import('./client/pages/ContactPage'), 'ContactPage');
 const PrivacyPage = lazyNamed(() => import('./client/pages/PrivacyPage'), 'PrivacyPage');
 const CookiesPage = lazyNamed(() => import('./client/pages/CookiesPage'), 'CookiesPage');
@@ -366,6 +367,7 @@ export const App: React.FC = () => {
                                               <Route path="/services" element={<ServicesPage />} />
                                               <Route path="/about" element={<AboutPage />} />
                                               <Route path="/blog" element={<BlogPage />} />
+                                              <Route path="/blog/submit" element={<SubmitBlogPage />} />
                                               <Route path="/blog/:slug" element={<BlogDetailPage />} />
                                               <Route path="/contact" element={<ContactPage />} />
                                               <Route path="/terms" element={<TermsPage />} />
