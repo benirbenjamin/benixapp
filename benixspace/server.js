@@ -155197,133 +155197,72 @@ app.get("/api/admin/creators/overview", authenticateToken, requireAdminRole, asy
   }
 });
 var customAdCampaigns = [];
+var AD_SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS core_custom_ads (
+    id VARCHAR(64) PRIMARY KEY,
+    user_id VARCHAR(64),
+    user_name VARCHAR(128),
+    title VARCHAR(255) NOT NULL,
+    description TEXT,
+    target_url TEXT NOT NULL,
+    media_type VARCHAR(32) DEFAULT 'image',
+    media_url TEXT NOT NULL,
+    target_audience VARCHAR(64) DEFAULT 'all',
+    target_impressions INT DEFAULT 1000,
+    daily_budget NUMERIC DEFAULT 100,
+    cpm_bid NUMERIC DEFAULT 20,
+    cpc_bid NUMERIC DEFAULT 15,
+    duration_days INT DEFAULT 7,
+    total_budget NUMERIC DEFAULT 0,
+    daily_spent NUMERIC DEFAULT 0,
+    daily_spend_date VARCHAR(20),
+    prepaid_date VARCHAR(20),
+    paused_reason VARCHAR(100),
+    current_impressions INT DEFAULT 0,
+    current_clicks INT DEFAULT 0,
+    total_spent NUMERIC DEFAULT 0,
+    status VARCHAR(32) DEFAULT 'active',
+    rejection_reason TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP
+  )`,
+  "ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS cta_text VARCHAR(64) DEFAULT 'Learn More'",
+  "ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS total_budget NUMERIC DEFAULT 0",
+  "ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS daily_spent NUMERIC DEFAULT 0",
+  "ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS daily_spend_date VARCHAR(20)",
+  "ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS prepaid_date VARCHAR(20)",
+  "ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS paused_reason VARCHAR(100)",
+  "ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS media_type VARCHAR(32) DEFAULT 'image'",
+  "ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS media_url TEXT",
+  "ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS target_url TEXT",
+  "ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS target_impressions INT DEFAULT 1000"
+];
+var adsSchemaPromise = null;
+async function ensureAdsSchema() {
+  if (!adsSchemaPromise) {
+    adsSchemaPromise = (async () => {
+      for (const statement of AD_SCHEMA_STATEMENTS) {
+        await query(statement);
+      }
+    })().catch((err) => {
+      adsSchemaPromise = null;
+      throw err;
+    });
+  }
+  await adsSchemaPromise;
+}
 var initAdsTable = async () => {
   try {
-    await query(`
-      CREATE TABLE IF NOT EXISTS core_custom_ads (
-        id VARCHAR(64) PRIMARY KEY,
-        user_id VARCHAR(64),
-        user_name VARCHAR(128),
-        title VARCHAR(255) NOT NULL,
-        description TEXT,
-        target_url TEXT NOT NULL,
-        media_type VARCHAR(32) DEFAULT 'image',
-        media_url TEXT NOT NULL,
-        target_audience VARCHAR(64) DEFAULT 'all',
-        target_impressions INT DEFAULT 1000,
-        daily_budget NUMERIC DEFAULT 100,
-        cpm_bid NUMERIC DEFAULT 20,
-        cpc_bid NUMERIC DEFAULT 15,
-        duration_days INT DEFAULT 7,
-        total_budget NUMERIC DEFAULT 0,
-        daily_spent NUMERIC DEFAULT 0,
-        daily_spend_date VARCHAR(20),
-        prepaid_date VARCHAR(20),
-        paused_reason VARCHAR(100),
-        current_impressions INT DEFAULT 0,
-        current_clicks INT DEFAULT 0,
-        total_spent NUMERIC DEFAULT 0,
-        status VARCHAR(32) DEFAULT 'active',
-        rejection_reason TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        expires_at TIMESTAMP
-      );
-      ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS cta_text VARCHAR(64) DEFAULT 'Learn More';
-      ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS total_budget NUMERIC DEFAULT 0;
-      ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS daily_spent NUMERIC DEFAULT 0;
-      ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS daily_spend_date VARCHAR(20);
-      ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS prepaid_date VARCHAR(20);
-      ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS paused_reason VARCHAR(100);
-    `);
+    await ensureAdsSchema();
     await query("DELETE FROM core_custom_ads WHERE id LIKE 'ad-default-%' OR user_id LIKE 'adv-%'").catch(() => {
     });
     const dbAds = await query("SELECT * FROM core_custom_ads ORDER BY created_at DESC");
-    if (dbAds.rows && dbAds.rows.length > 0) {
-      customAdCampaigns = dbAds.rows.map((r5) => ({
-        id: r5.id,
-        userId: r5.user_id,
-        userName: r5.user_name || "Advertiser",
-        title: r5.title,
-        description: r5.description || "",
-        targetUrl: r5.target_url,
-        mediaType: r5.media_type || "image",
-        mediaUrl: r5.media_url,
-        targetAudience: r5.target_audience || "all",
-        targetImpressions: Number(r5.target_impressions || 1e3),
-        costPerImpression: Number(r5.cpm_bid || 20) / 1e3,
-        costPerClick: Number(r5.cpc_bid || 15),
-        cpmBid: Number(r5.cpm_bid || 20),
-        cpcBid: Number(r5.cpc_bid || 15),
-        dailyBudget: Number(r5.daily_budget || 100),
-        durationDays: Number(r5.duration_days || 7),
-        totalBudget: Number(r5.total_budget || Number(r5.daily_budget || 100) * Number(r5.duration_days || 7)),
-        dailySpent: Number(r5.daily_spent || 0),
-        dailySpendDate: r5.daily_spend_date || null,
-        prepaidDate: r5.prepaid_date || null,
-        pausedReason: r5.paused_reason || null,
-        currentImpressions: Number(r5.current_impressions || 0),
-        currentClicks: Number(r5.current_clicks || 0),
-        totalSpent: Number(r5.total_spent || 0),
-        status: r5.status || "active",
-        rejectionReason: r5.rejection_reason || void 0,
-        createdAt: r5.created_at ? new Date(r5.created_at).toISOString() : (/* @__PURE__ */ new Date()).toISOString(),
-        expiresAt: r5.expires_at ? new Date(r5.expires_at).toISOString() : new Date(Date.now() + 7 * 864e5).toISOString()
-      }));
-    } else {
-      customAdCampaigns = [];
-    }
+    customAdCampaigns = dbAds.rows && dbAds.rows.length > 0 ? dbAds.rows.map((r5) => mapCustomAdRow(r5)) : [];
   } catch (err) {
     console.warn("Could not initialize core_custom_ads table:", err);
   }
 };
 initAdsTable();
-var adsSchemaPromise = null;
-async function ensureAdsSchema() {
-  if (!adsSchemaPromise) {
-    adsSchemaPromise = (async () => {
-      try {
-        await query(`
-          CREATE TABLE IF NOT EXISTS core_custom_ads (
-            id VARCHAR(64) PRIMARY KEY,
-            user_id VARCHAR(64),
-            user_name VARCHAR(128),
-            title VARCHAR(255) NOT NULL,
-            description TEXT,
-            target_url TEXT NOT NULL,
-            media_type VARCHAR(32) DEFAULT 'image',
-            media_url TEXT NOT NULL,
-            target_audience VARCHAR(64) DEFAULT 'all',
-            target_impressions INT DEFAULT 1000,
-            daily_budget NUMERIC DEFAULT 100,
-            cpm_bid NUMERIC DEFAULT 20,
-            cpc_bid NUMERIC DEFAULT 15,
-            duration_days INT DEFAULT 7,
-            total_budget NUMERIC DEFAULT 0,
-            daily_spent NUMERIC DEFAULT 0,
-            daily_spend_date VARCHAR(20),
-            prepaid_date VARCHAR(20),
-            paused_reason VARCHAR(100),
-            current_impressions INT DEFAULT 0,
-            current_clicks INT DEFAULT 0,
-            total_spent NUMERIC DEFAULT 0,
-            status VARCHAR(32) DEFAULT 'active',
-            rejection_reason TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            expires_at TIMESTAMP
-          );
-          ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS cta_text VARCHAR(64) DEFAULT 'Learn More';
-          ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS total_budget NUMERIC DEFAULT 0;
-          ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS daily_spent NUMERIC DEFAULT 0;
-          ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS daily_spend_date VARCHAR(20);
-          ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS prepaid_date VARCHAR(20);
-          ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS paused_reason VARCHAR(100);
-        `);
-      } catch {
-      }
-    })();
-  }
-  await adsSchemaPromise;
-}
 function getKigaliDateString(date2 = /* @__PURE__ */ new Date()) {
   try {
     return new Intl.DateTimeFormat("en-CA", {
@@ -155451,6 +155390,7 @@ async function refreshAdAvailability(ad) {
     try {
       const wallet = await WalletService.getOrCreateWallet(ad.userId);
       const balance = Number(wallet.balance || 0);
+      if (balance < 200) void notifyLowAdBalanceIfNeeded(ad.userId, balance);
       if (balance < minNeeded) {
         if (ad.status !== "paused" || ad.pausedReason !== "insufficient_funds") {
           ad.status = "paused";
@@ -155494,13 +155434,15 @@ async function chargeAdEvent(ad, cost, kind) {
   if (!isPrepaidDay) {
     try {
       const wallet = await WalletService.getOrCreateWallet(ad.userId);
-      if (Number(wallet.balance || 0) < cost) {
+      const currentBalance = Number(wallet.balance || 0);
+      if (currentBalance < cost) {
+        void notifyLowAdBalanceIfNeeded(ad.userId, currentBalance);
         ad.status = "paused";
         ad.pausedReason = "insufficient_funds";
         await persistAdRecord(ad);
         return { ok: false, reason: "insufficient_funds", ad };
       }
-      await WalletService.debit(
+      const debitResult = await WalletService.debit(
         ad.userId,
         cost,
         "ads",
@@ -155508,6 +155450,9 @@ async function chargeAdEvent(ad, cost, kind) {
         `Ad ${kind}: "${ad.title}"`,
         `tx_ad_${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
       );
+      if (Number(debitResult.newBalance || 0) < 200) {
+        void notifyLowAdBalanceIfNeeded(ad.userId, Number(debitResult.newBalance || 0));
+      }
     } catch {
       ad.status = "paused";
       ad.pausedReason = "insufficient_funds";
@@ -155552,6 +155497,45 @@ function weightedAdOrder(ads) {
     ordered.push(remaining.splice(idx, 1)[0]);
   }
   return ordered;
+}
+var lowAdBalanceNotifiedToday = /* @__PURE__ */ new Map();
+async function notifyLowAdBalanceIfNeeded(userId, balance) {
+  try {
+    if (!userId) return;
+    const today = getKigaliDateString();
+    if (lowAdBalanceNotifiedToday.get(String(userId)) === today) return;
+    const bal = balance !== void 0 ? Number(balance) : Number((await WalletService.getOrCreateWallet(String(userId))).balance || 0);
+    if (!(bal < 200)) return;
+    const adRes = await query(
+      `SELECT id, title FROM core_custom_ads
+       WHERE user_id = $1 AND status IN ('active', 'paused') LIMIT 1`,
+      [userId]
+    ).catch(() => ({ rows: [] }));
+    const hasCampaign = adRes.rows && adRes.rows.length > 0 || customAdCampaigns.some((a6) => a6.userId === userId && (a6.status === "active" || a6.status === "paused"));
+    if (!hasCampaign) return;
+    const existing = await query(
+      `SELECT id FROM core_notifications
+       WHERE user_id = $1 AND type = 'ad_low_balance' AND created_at >= CURRENT_DATE
+       LIMIT 1`,
+      [userId]
+    ).catch(() => ({ rows: [] }));
+    if (existing.rows && existing.rows.length > 0) {
+      lowAdBalanceNotifiedToday.set(String(userId), today);
+      return;
+    }
+    await query(
+      `INSERT INTO core_notifications (user_id, type, title, message, is_read, created_at)
+       VALUES ($1, 'ad_low_balance', $2, $3, false, CURRENT_TIMESTAMP)`,
+      [
+        userId,
+        "\u26A0\uFE0F Low Ad Wallet Balance",
+        `Your wallet balance is now ${bal.toLocaleString()} RWF, below 200 RWF. Please deposit funds so your ad campaign can keep running.`
+      ]
+    ).catch(() => {
+    });
+    lowAdBalanceNotifiedToday.set(String(userId), today);
+  } catch {
+  }
 }
 app.get("/api/ads/active", async (req, res) => {
   try {
@@ -155688,6 +155672,7 @@ app.post("/api/ads/submit", authenticateToken, async (req, res) => {
       durationDays = 7,
       cpmBid = 20,
       cpcBid = 15,
+      ctaText = "Learn More",
       targetQuota
     } = req.body;
     await ensureAdsSchema();
@@ -155750,36 +155735,53 @@ app.post("/api/ads/submit", authenticateToken, async (req, res) => {
       currentClicks: 0,
       totalSpent: 0,
       status: "active",
+      ctaText: String(ctaText || "Learn More").trim() || "Learn More",
       createdAt: (/* @__PURE__ */ new Date()).toISOString(),
       expiresAt
     };
+    try {
+      await query(
+        `INSERT INTO core_custom_ads 
+         (id, user_id, user_name, title, description, target_url, media_type, media_url, target_audience, target_impressions, daily_budget, cpm_bid, cpc_bid, duration_days, total_budget, daily_spent, daily_spend_date, prepaid_date, paused_reason, current_impressions, current_clicks, total_spent, status, created_at, expires_at, cta_text)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 0, $16, $17, NULL, 0, 0, 0, 'active', CURRENT_TIMESTAMP, $18, $19)`,
+        [
+          adId,
+          newAd.userId,
+          newAd.userName,
+          newAd.title,
+          newAd.description,
+          newAd.targetUrl,
+          newAd.mediaType,
+          newAd.mediaUrl,
+          newAd.targetAudience,
+          newAd.targetImpressions,
+          newAd.dailyBudget,
+          newAd.cpmBid,
+          newAd.cpcBid,
+          newAd.durationDays,
+          totalBudget,
+          todayKigali,
+          todayKigali,
+          new Date(expiresAt),
+          newAd.ctaText || "Learn More"
+        ]
+      );
+    } catch (insertErr) {
+      console.error("[ads/submit] Failed to persist campaign:", insertErr?.message);
+      await WalletService.credit(
+        req.user.id,
+        firstDayDeposit,
+        "ads",
+        "ad_campaign_refund",
+        `Refund: ad campaign "${title}" could not be saved`,
+        `tx_ad_refund_${Date.now()}`
+      ).catch(() => {
+      });
+      return res.status(500).json({
+        error: `Could not save your ad campaign (${insertErr?.message || "database error"}). Your first-day payment of ${firstDayDeposit.toLocaleString()} RWF has been refunded to your wallet.`
+      });
+    }
     customAdCampaigns.unshift(newAd);
-    query(
-      `INSERT INTO core_custom_ads 
-       (id, user_id, user_name, title, description, target_url, media_type, media_url, target_audience, target_impressions, daily_budget, cpm_bid, cpc_bid, duration_days, total_budget, daily_spent, daily_spend_date, prepaid_date, paused_reason, current_impressions, current_clicks, total_spent, status, created_at, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 0, $16, $17, NULL, 0, 0, 0, 'active', CURRENT_TIMESTAMP, $18)`,
-      [
-        adId,
-        newAd.userId,
-        newAd.userName,
-        newAd.title,
-        newAd.description,
-        newAd.targetUrl,
-        newAd.mediaType,
-        newAd.mediaUrl,
-        newAd.targetAudience,
-        newAd.targetImpressions,
-        newAd.dailyBudget,
-        newAd.cpmBid,
-        newAd.cpcBid,
-        newAd.durationDays,
-        totalBudget,
-        todayKigali,
-        todayKigali,
-        new Date(expiresAt)
-      ]
-    ).catch(() => {
-    });
     query(
       `INSERT INTO core_notifications (user_id, title, message, type)
        VALUES ($1, $2, $3, 'ad_campaign')`,
@@ -155790,6 +155792,9 @@ app.post("/api/ads/submit", authenticateToken, async (req, res) => {
       ]
     ).catch(() => {
     });
+    if (Number(debitRes.newBalance || 0) < 200) {
+      void notifyLowAdBalanceIfNeeded(req.user.id, Number(debitRes.newBalance || 0));
+    }
     return res.json({
       success: true,
       campaign: newAd,
@@ -155806,6 +155811,8 @@ app.get("/api/ads/my-campaigns", authenticateToken, async (req, res) => {
   try {
     const dbRes = await query("SELECT * FROM core_custom_ads WHERE user_id = $1 ORDER BY created_at DESC", [req.user.id]);
     if (dbRes.rows && dbRes.rows.length > 0) {
+      void WalletService.getOrCreateWallet(req.user.id).then((w) => notifyLowAdBalanceIfNeeded(req.user.id, Number(w.balance || 0))).catch(() => {
+      });
       const mapped = dbRes.rows.map((r5) => ({
         id: r5.id,
         userId: r5.user_id,
@@ -155877,47 +155884,101 @@ app.get("/api/ads/my-campaigns", authenticateToken, async (req, res) => {
 app.put("/api/ads/:id", authenticateToken, async (req, res) => {
   try {
     const { id } = req.params;
-    const { title, description, targetUrl, target_url, mediaUrl, media_url, dailyBudget, daily_budget, cpmBid, cpm_bid, cpcBid, cpc_bid, ctaText, cta_text } = req.body;
-    const existing = await query("SELECT user_id FROM core_custom_ads WHERE id = $1", [id]).catch(() => ({ rows: [] }));
-    const memAd = customAdCampaigns.find((a6) => a6.id === id);
-    const ownerId = existing.rows[0]?.user_id || memAd?.userId;
-    if (ownerId && ownerId !== req.user.id && req.user.role !== "admin" && req.user.role !== "superadmin") {
+    const body = req.body || {};
+    const readField = (...keys) => {
+      for (const key of keys) {
+        if (body[key] !== void 0) return body[key];
+      }
+      return void 0;
+    };
+    await ensureAdsSchema();
+    const existingAd = await loadAdById(String(id));
+    if (!existingAd) {
+      return res.status(404).json({ error: "Campaign not found." });
+    }
+    const isAdmin = req.user.role === "admin" || req.user.role === "superadmin";
+    if (existingAd.userId && existingAd.userId !== req.user.id && !isAdmin) {
       return res.status(403).json({ error: "Unauthorized to edit this campaign." });
     }
-    const finalTitle = title !== void 0 ? String(title).trim() : null;
-    const finalDesc = description !== void 0 ? String(description).trim() : null;
-    const finalTarget = (targetUrl || target_url) !== void 0 ? String(targetUrl || target_url).trim() : null;
-    const finalMedia = (mediaUrl || media_url) !== void 0 ? String(mediaUrl || media_url).trim() : null;
-    const finalBudget = dailyBudget !== void 0 || daily_budget !== void 0 ? Number(dailyBudget ?? daily_budget) : null;
-    const finalCpm = cpmBid !== void 0 || cpm_bid !== void 0 ? Number(cpmBid ?? cpm_bid) : null;
-    const finalCpc = cpcBid !== void 0 || cpc_bid !== void 0 ? Number(cpcBid ?? cpc_bid) : null;
-    const finalCta = (ctaText || cta_text) !== void 0 ? String(ctaText || cta_text).trim() : null;
-    await query(`
-      ALTER TABLE core_custom_ads ADD COLUMN IF NOT EXISTS cta_text VARCHAR(64) DEFAULT 'Learn More';
-    `).catch(() => {
-    });
-    await query(`
-      UPDATE core_custom_ads SET
-        title = COALESCE($1, title),
-        description = COALESCE($2, description),
-        target_url = COALESCE($3, target_url),
-        media_url = COALESCE($4, media_url),
-        daily_budget = COALESCE($5, daily_budget),
-        cpm_bid = COALESCE($6, cpm_bid),
-        cpc_bid = COALESCE($7, cpc_bid),
-        cta_text = COALESCE($8, cta_text)
-      WHERE id = $9
-    `, [finalTitle, finalDesc, finalTarget, finalMedia, finalBudget, finalCpm, finalCpc, finalCta, id]);
-    if (memAd) {
-      if (finalTitle) memAd.title = finalTitle;
-      if (finalDesc !== null) memAd.description = finalDesc;
-      if (finalTarget) memAd.targetUrl = finalTarget;
-      if (finalMedia) memAd.mediaUrl = finalMedia;
-      if (finalBudget) memAd.dailyBudget = finalBudget;
-      if (finalCpm) memAd.cpmBid = finalCpm;
-      if (finalCpc) memAd.cpcBid = finalCpc;
+    const rawTitle = readField("title");
+    const rawDesc = readField("description");
+    const rawTarget = readField("targetUrl", "target_url");
+    const rawMedia = readField("mediaUrl", "media_url");
+    const rawMediaType = readField("mediaType", "media_type");
+    const rawCta = readField("ctaText", "cta_text");
+    const rawBudget = readField("dailyBudget", "daily_budget");
+    const rawCpm = readField("cpmBid", "cpm_bid");
+    const rawCpc = readField("cpcBid", "cpc_bid");
+    const rawTargetImpressions = readField("targetImpressions", "target_impressions", "targetQuota");
+    const rawDuration = readField("durationDays", "duration_days");
+    const finalTitle = rawTitle !== void 0 ? String(rawTitle).trim() : existingAd.title;
+    const finalDesc = rawDesc !== void 0 ? String(rawDesc).trim() : existingAd.description;
+    const finalTarget = rawTarget !== void 0 ? String(rawTarget).trim() : existingAd.targetUrl;
+    const finalMedia = rawMedia !== void 0 ? String(rawMedia).trim() : existingAd.mediaUrl;
+    const finalMediaType = rawMediaType !== void 0 ? String(rawMediaType) === "video" ? "video" : "image" : existingAd.mediaType;
+    const finalCta = rawCta !== void 0 ? String(rawCta).trim() || "Learn More" : existingAd.ctaText || "Learn More";
+    const finalBudget = rawBudget !== void 0 ? Math.max(100, Number(rawBudget) || existingAd.dailyBudget || 100) : Number(existingAd.dailyBudget || 100);
+    const finalCpm = rawCpm !== void 0 ? Math.max(10, Number(rawCpm) || existingAd.cpmBid || 20) : Number(existingAd.cpmBid || 20);
+    const finalCpc = rawCpc !== void 0 ? Math.max(5, Number(rawCpc) || existingAd.cpcBid || 15) : Number(existingAd.cpcBid || 15);
+    const finalDuration = rawDuration !== void 0 ? Math.max(1, Number(rawDuration) || existingAd.durationDays || 1) : Number(existingAd.durationDays || 1);
+    const finalTargetImpressions = rawTargetImpressions !== void 0 && Number(rawTargetImpressions) > 0 ? Number(rawTargetImpressions) : Number(existingAd.targetImpressions || 1e3);
+    const finalTotalBudget = finalBudget * finalDuration;
+    if (!finalTitle || !finalTarget || !finalMedia) {
+      return res.status(400).json({ error: "Title, destination link and banner image/media are required." });
     }
-    return res.json({ success: true, message: "Campaign updated successfully!" });
+    await query(
+      `UPDATE core_custom_ads SET
+         title = $1,
+         description = $2,
+         target_url = $3,
+         media_url = $4,
+         media_type = $5,
+         cta_text = $6,
+         daily_budget = $7,
+         cpm_bid = $8,
+         cpc_bid = $9,
+         target_impressions = $10,
+         duration_days = $11,
+         total_budget = $12
+       WHERE id = $13`,
+      [
+        finalTitle,
+        finalDesc,
+        finalTarget,
+        finalMedia,
+        finalMediaType,
+        finalCta,
+        finalBudget,
+        finalCpm,
+        finalCpc,
+        finalTargetImpressions,
+        finalDuration,
+        finalTotalBudget,
+        id
+      ]
+    );
+    const updatedAd = {
+      ...existingAd,
+      title: finalTitle,
+      description: finalDesc,
+      targetUrl: finalTarget,
+      mediaUrl: finalMedia,
+      mediaType: finalMediaType,
+      ctaText: finalCta,
+      dailyBudget: finalBudget,
+      cpmBid: finalCpm,
+      cpcBid: finalCpc,
+      targetImpressions: finalTargetImpressions,
+      durationDays: finalDuration,
+      totalBudget: finalTotalBudget,
+      costPerImpression: Number((finalCpm / 1e3).toFixed(4)),
+      costPerClick: finalCpc
+    };
+    updatedAd.weight = computeAdWeight(updatedAd);
+    const memIdx = customAdCampaigns.findIndex((a6) => a6.id === id);
+    if (memIdx >= 0) customAdCampaigns[memIdx] = { ...customAdCampaigns[memIdx], ...updatedAd };
+    else customAdCampaigns.unshift(updatedAd);
+    return res.json({ success: true, message: "Campaign updated successfully!", campaign: updatedAd });
   } catch (err) {
     return res.status(500).json({ error: err.message || "Failed to update campaign." });
   }
@@ -155925,15 +155986,15 @@ app.put("/api/ads/:id", authenticateToken, async (req, res) => {
 app.post("/api/ads/:id/toggle-pause", authenticateToken, async (req, res) => {
   try {
     const { id } = req.params;
-    const ad = customAdCampaigns.find((a6) => a6.id === id);
+    const ad = await loadAdById(String(id));
     if (!ad) return res.status(404).json({ error: "Ad not found." });
     if (ad.userId !== req.user.id && req.user.role !== "admin" && req.user.role !== "superadmin") {
       return res.status(403).json({ error: "Unauthorized to modify this campaign." });
     }
     const nextStatus = ad.status === "active" ? "paused" : "active";
     ad.status = nextStatus;
-    await query("UPDATE core_custom_ads SET status = $1 WHERE id = $2", [nextStatus, id]).catch(() => {
-    });
+    if (nextStatus === "active") ad.pausedReason = null;
+    await persistAdRecord(ad);
     return res.json({
       success: true,
       status: nextStatus,
@@ -159752,6 +159813,60 @@ app.post("/api/admin/users/:id/adjust-wallet", authenticateToken, requireAdminRo
     return res.status(500).json({ error: err.message });
   }
 });
+app.post("/api/admin/users/:id/email", authenticateToken, requireAdminRole, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { subject, message, html } = req.body || {};
+    const finalSubject = String(subject || "").trim();
+    if (!finalSubject) {
+      return res.status(400).json({ error: "Email subject is required." });
+    }
+    if (!message && !html) {
+      return res.status(400).json({ error: "Email message is required." });
+    }
+    const userRes = await query("SELECT id, email, name FROM core_users WHERE id = $1", [id]);
+    if (userRes.rowCount === 0) {
+      return res.status(404).json({ error: "User not found." });
+    }
+    const user = userRes.rows[0];
+    if (!user.email) {
+      return res.status(400).json({ error: "This user has no email address on file." });
+    }
+    const escapeHtml = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    const messageHtml = html ? String(html) : escapeHtml(String(message)).replace(/\n/g, "<br/>");
+    const recipientName = escapeHtml(user.name || "BenixSpace User");
+    const safeSubject = escapeHtml(finalSubject);
+    const senderName = escapeHtml(req.user?.name || req.user?.email || "BenixSpace Admin");
+    const finalHtml = `<!DOCTYPE html>
+<html>
+  <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /></head>
+  <body style="margin:0;padding:0;background:#0B0E14;font-family:Inter,Arial,sans-serif;color:#E2E8F0;">
+    <div style="max-width:640px;margin:0 auto;padding:24px;">
+      <div style="background:linear-gradient(135deg,#0F1E3D,#0B1220);border:1px solid #1E293B;border-radius:18px;padding:24px;">
+        <div style="font-size:12px;letter-spacing:1.5px;text-transform:uppercase;color:#F59E0B;font-weight:800;margin-bottom:10px;">BenixSpace Official Notice</div>
+        <h2 style="margin:0 0 16px;color:#FFFFFF;font-size:20px;">${safeSubject}</h2>
+        <p style="margin:0 0 12px;color:#CBD5E1;font-size:14px;">Hello ${recipientName},</p>
+        <div style="background:#111827;border:1px solid #1F2937;border-radius:12px;padding:16px;color:#E5E7EB;font-size:14px;line-height:1.65;">${messageHtml}</div>
+        <p style="margin:18px 0 0;color:#94A3B8;font-size:12px;">Sent by ${senderName} \u2022 BenixSpace Administration</p>
+      </div>
+      <p style="text-align:center;color:#64748B;font-size:11px;margin-top:14px;">\xA9 ${(/* @__PURE__ */ new Date()).getFullYear()} BenixSpace (NebeluRw Co. Ltd)</p>
+    </div>
+  </body>
+</html>`;
+    const sent = await EmailService.sendEmail({
+      to: user.email,
+      subject: finalSubject,
+      html: finalHtml
+    });
+    return res.json({
+      success: true,
+      message: `Email sent to ${user.email}`,
+      messageId: sent.messageId
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Failed to send email." });
+  }
+});
 app.post("/api/admin/transactions/:id/reject", authenticateToken, requireAdminRole, async (req, res) => {
   try {
     const identifier = String(req.params.id);
@@ -159899,50 +160014,53 @@ app.delete("/api/admin/users/:id", authenticateToken, requireAdminRole, async (r
     return res.status(500).json({ error: err.message });
   }
 });
+var DEPOSIT_SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS pending_flutterwave_deposits (
+    tx_ref VARCHAR(100) PRIMARY KEY,
+    user_id VARCHAR(100) NOT NULL,
+    currency VARCHAR(10) NOT NULL,
+    original_amount NUMERIC(12,2) NOT NULL,
+    converted_rwf NUMERIC(12,2) NOT NULL,
+    status VARCHAR(30) DEFAULT 'pending',
+    flw_ref VARCHAR(100),
+    admin_note TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE TABLE IF NOT EXISTS wallet_manual_deposits (
+    id VARCHAR(255) PRIMARY KEY,
+    user_id VARCHAR(255) NOT NULL,
+    user_email VARCHAR(255),
+    user_name VARCHAR(255),
+    amount NUMERIC(15,2) NOT NULL,
+    currency VARCHAR(10) DEFAULT 'RWF',
+    payment_method VARCHAR(50) DEFAULT 'MTN_MOMO',
+    sender_phone VARCHAR(50),
+    transaction_reference VARCHAR(255),
+    proof_image_url TEXT,
+    notes TEXT,
+    status VARCHAR(50) DEFAULT 'pending',
+    admin_id VARCHAR(255),
+    admin_notes TEXT,
+    rejection_reason TEXT,
+    approved_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+  )`,
+  "ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS proof_image_url TEXT",
+  "ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS notes TEXT",
+  "ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS admin_notes TEXT",
+  "ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS rejection_reason TEXT",
+  "ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS admin_id VARCHAR(255)",
+  "ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP WITH TIME ZONE",
+  "ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP",
+  "ALTER TABLE pending_flutterwave_deposits ADD COLUMN IF NOT EXISTS admin_note TEXT",
+  "ALTER TABLE pending_flutterwave_deposits ADD COLUMN IF NOT EXISTS flw_ref VARCHAR(100)"
+];
 async function ensureDepositTables() {
-  await query(`
-    CREATE TABLE IF NOT EXISTS pending_flutterwave_deposits (
-      tx_ref VARCHAR(100) PRIMARY KEY,
-      user_id VARCHAR(100) NOT NULL,
-      currency VARCHAR(10) NOT NULL,
-      original_amount NUMERIC(12,2) NOT NULL,
-      converted_rwf NUMERIC(12,2) NOT NULL,
-      status VARCHAR(30) DEFAULT 'pending',
-      flw_ref VARCHAR(100),
-      admin_note TEXT,
-      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-    );
-    CREATE TABLE IF NOT EXISTS wallet_manual_deposits (
-      id VARCHAR(255) PRIMARY KEY,
-      user_id VARCHAR(255) NOT NULL,
-      user_email VARCHAR(255),
-      user_name VARCHAR(255),
-      amount NUMERIC(15,2) NOT NULL,
-      currency VARCHAR(10) DEFAULT 'RWF',
-      payment_method VARCHAR(50) DEFAULT 'MTN_MOMO',
-      sender_phone VARCHAR(50),
-      transaction_reference VARCHAR(255),
-      proof_image_url TEXT,
-      notes TEXT,
-      status VARCHAR(50) DEFAULT 'pending',
-      admin_id VARCHAR(255),
-      admin_notes TEXT,
-      rejection_reason TEXT,
-      approved_at TIMESTAMP WITH TIME ZONE,
-      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-    );
-    ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS proof_image_url TEXT;
-    ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS notes TEXT;
-    ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS admin_notes TEXT;
-    ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS rejection_reason TEXT;
-    ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS admin_id VARCHAR(255);
-    ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP WITH TIME ZONE;
-    ALTER TABLE wallet_manual_deposits ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP;
-    ALTER TABLE pending_flutterwave_deposits ADD COLUMN IF NOT EXISTS admin_note TEXT;
-    ALTER TABLE pending_flutterwave_deposits ADD COLUMN IF NOT EXISTS flw_ref VARCHAR(100);
-  `).catch(() => {
-  });
+  for (const statement of DEPOSIT_SCHEMA_STATEMENTS) {
+    await query(statement).catch(() => {
+    });
+  }
 }
 app.get("/api/admin/deposits", authenticateToken, requireAdminRole, async (req, res) => {
   try {
@@ -160202,6 +160320,162 @@ app.post("/api/admin/deposits/:txRef/reject", authenticateToken, requireAdminRol
     return res.status(500).json({ error: err.message });
   }
 });
+var YT_BROWSER_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+  "Accept-Language": "en-US,en;q=0.9"
+};
+async function ytFetchWithTimeout(url2, options = {}, timeoutMs = 15e3) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url2, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function ytDecode(value) {
+  return String(value || "").replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim();
+}
+function ytBuildVideo(id, title, description = "", author = "YouTube Creator") {
+  return {
+    id,
+    title: ytDecode(title) || `Video ${id}`,
+    description: ytDecode(description),
+    thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+    creator: ytDecode(author) || "YouTube Creator",
+    channelName: ytDecode(author) || "YouTube Creator",
+    category: "General",
+    price: 0,
+    views: Math.floor(Math.random() * 4500) + 1200,
+    embedUrl: `https://www.youtube.com/embed/${id}`
+  };
+}
+function ytCollectPlaylistVideos(node, out, seen) {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const item of node) ytCollectPlaylistVideos(item, out, seen);
+    return;
+  }
+  const renderer = node.playlistVideoRenderer || node.playlistVideoViewModel || node.lockupViewModel;
+  if (renderer) {
+    const id = renderer.videoId || renderer.contentId || renderer.onTap?.innertubeCommand?.watchEndpoint?.videoId || renderer.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint?.videoId;
+    if (typeof id === "string" && /^[A-Za-z0-9_-]{11}$/.test(id) && !seen.has(id)) {
+      const title = renderer.title?.runs?.map((r5) => r5.text).join("") || renderer.title?.simpleText || renderer.metadata?.lockupMetadataViewModel?.title?.content || `Video ${id}`;
+      const author = renderer.shortBylineText?.runs?.map((r5) => r5.text).join("") || renderer.longBylineText?.runs?.map((r5) => r5.text).join("") || renderer.metadata?.lockupMetadataViewModel?.metadata?.metadataRows?.[0]?.metadataParts?.[0]?.text?.content || "YouTube Creator";
+      seen.add(id);
+      out.push(ytBuildVideo(id, title, "", author));
+    }
+  }
+  for (const key of Object.keys(node)) {
+    ytCollectPlaylistVideos(node[key], out, seen);
+  }
+}
+function ytExtractBalancedJson(text, openIndex) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i5 = openIndex; i5 < text.length; i5++) {
+    const ch = text[i5];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) return text.slice(openIndex, i5 + 1);
+    }
+  }
+  return null;
+}
+async function ytLoadPlaylistVideos(playlistId) {
+  const errors2 = [];
+  let videos = [];
+  try {
+    const feedRes = await ytFetchWithTimeout(
+      `https://www.youtube.com/feeds/videos.xml?playlist_id=${encodeURIComponent(playlistId)}`,
+      { headers: { ...YT_BROWSER_HEADERS, Accept: "application/rss+xml, application/xml;q=0.9, */*;q=0.8" } }
+    );
+    if (feedRes.ok) {
+      const xml = await feedRes.text();
+      const entryRegex = /<entry>([\s\S]*?)<\/entry>/g;
+      let entryMatch;
+      while ((entryMatch = entryRegex.exec(xml)) !== null) {
+        const entryXml = entryMatch[1];
+        const vidIdMatch = entryXml.match(/<yt:videoId>(.*?)<\/yt:videoId>/);
+        if (!vidIdMatch) continue;
+        const id = vidIdMatch[1].trim();
+        const titleMatch = entryXml.match(/<title>(.*?)<\/title>/);
+        const descMatch = entryXml.match(/<media:description>([\s\S]*?)<\/media:description>/);
+        const authorMatch = entryXml.match(/<author>[\s\S]*?<name>(.*?)<\/name>/);
+        const video = ytBuildVideo(id, titleMatch ? titleMatch[1] : "", descMatch ? descMatch[1] : "", authorMatch ? authorMatch[1] : "YouTube Creator");
+        const thumbMatch = entryXml.match(/<media:thumbnail url="(.*?)"/);
+        if (thumbMatch) video.thumbnail = thumbMatch[1];
+        videos.push(video);
+      }
+    } else {
+      errors2.push(`RSS HTTP ${feedRes.status}`);
+    }
+  } catch {
+    errors2.push("RSS network error");
+  }
+  if (videos.length > 0) return videos;
+  try {
+    const browseRes = await ytFetchWithTimeout(
+      "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false",
+      {
+        method: "POST",
+        headers: { ...YT_BROWSER_HEADERS, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          context: {
+            client: { clientName: "WEB", clientVersion: "2.20240726.00.00", hl: "en", gl: "US" }
+          },
+          browseId: `VL${playlistId}`
+        })
+      }
+    );
+    if (browseRes.ok) {
+      const data = await browseRes.json();
+      const out = [];
+      ytCollectPlaylistVideos(data, out, /* @__PURE__ */ new Set());
+      videos = out;
+    } else {
+      errors2.push(`InnerTube HTTP ${browseRes.status}`);
+    }
+  } catch {
+    errors2.push("InnerTube network error");
+  }
+  if (videos.length > 0) return videos;
+  try {
+    const pageRes = await ytFetchWithTimeout(
+      `https://www.youtube.com/playlist?list=${encodeURIComponent(playlistId)}&hl=en`,
+      { headers: { ...YT_BROWSER_HEADERS, Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" } }
+    );
+    if (pageRes.ok) {
+      const html = await pageRes.text();
+      const marker = html.match(/ytInitialData\s*=\s*\{/);
+      if (marker && marker.index !== void 0) {
+        const openIndex = html.indexOf("{", marker.index);
+        const jsonStr = ytExtractBalancedJson(html, openIndex);
+        if (jsonStr) {
+          const data = JSON.parse(jsonStr);
+          const out = [];
+          ytCollectPlaylistVideos(data, out, /* @__PURE__ */ new Set());
+          videos = out;
+        }
+      }
+    } else {
+      errors2.push(`HTML HTTP ${pageRes.status}`);
+    }
+  } catch {
+    errors2.push("HTML network error");
+  }
+  if (videos.length > 0) return videos;
+  throw new Error(errors2.join(", ") || "No videos found");
+}
 app.post("/api/admin/videos/youtube-playlist", authenticateToken, requireAdminRole, async (req, res) => {
   try {
     const { playlistUrl } = req.body;
@@ -160209,17 +160483,18 @@ app.post("/api/admin/videos/youtube-playlist", authenticateToken, requireAdminRo
       return res.status(400).json({ error: "YouTube playlist URL or ID is required." });
     }
     let playlistId = String(playlistUrl).trim();
-    const listMatch = playlistUrl.match(/[?&]list=([a-zA-Z0-9_-]+)/);
+    const listMatch = String(playlistUrl).match(/[?&]list=([a-zA-Z0-9_-]+)/);
     if (listMatch) {
       playlistId = listMatch[1];
-    } else {
-      const vidMatch = playlistUrl.match(/(?:watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+    } else if (!/^[A-Za-z0-9_-]{10,}$/.test(playlistId)) {
+      const vidMatch = String(playlistUrl).match(/(?:watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
       if (vidMatch) {
         const singleVidId = vidMatch[1];
-        const oembedRes = await fetch(`https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${singleVidId}&format=json`, {
-          headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" }
-        });
-        if (oembedRes.ok) {
+        const oembedRes = await ytFetchWithTimeout(
+          `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${singleVidId}&format=json`,
+          { headers: YT_BROWSER_HEADERS }
+        ).catch(() => null);
+        if (oembedRes && oembedRes.ok) {
           const oData = await oembedRes.json();
           return res.json({
             success: true,
@@ -160241,42 +160516,7 @@ app.post("/api/admin/videos/youtube-playlist", authenticateToken, requireAdminRo
         }
       }
     }
-    const feedUrl = `https://www.youtube.com/feeds/videos.xml?playlist_id=${playlistId}`;
-    const feedRes = await fetch(feedUrl, {
-      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" }
-    });
-    if (!feedRes.ok) {
-      return res.status(400).json({
-        error: `YouTube feed responded with HTTP ${feedRes.status}. Please make sure the playlist is public and contains a valid playlist ID (e.g. list=PL...).`
-      });
-    }
-    const xml = await feedRes.text();
-    const entryRegex = /<entry>([\s\S]*?)<\/entry>/g;
-    const parsedVideos = [];
-    let entryMatch;
-    while ((entryMatch = entryRegex.exec(xml)) !== null) {
-      const entryXml = entryMatch[1];
-      const vidIdMatch = entryXml.match(/<yt:videoId>(.*?)<\/yt:videoId>/);
-      const titleMatch = entryXml.match(/<title>(.*?)<\/title>/);
-      const descMatch = entryXml.match(/<media:description>([\s\S]*?)<\/media:description>/);
-      const authorMatch = entryXml.match(/<author>[\s\S]*?<name>(.*?)<\/name>/);
-      const thumbMatch = entryXml.match(/<media:thumbnail url="(.*?)"/);
-      if (vidIdMatch) {
-        const id = vidIdMatch[1].trim();
-        parsedVideos.push({
-          id,
-          title: (titleMatch ? titleMatch[1] : `Video ${id}`).replace(/&amp;/g, "&").replace(/&quot;/g, '"'),
-          description: descMatch ? descMatch[1].replace(/&amp;/g, "&") : "",
-          thumbnail: thumbMatch ? thumbMatch[1] : `https://img.youtube.com/vi/${id}/hqdefault.jpg`,
-          creator: authorMatch ? authorMatch[1] : "YouTube Creator",
-          channelName: authorMatch ? authorMatch[1] : "YouTube Creator",
-          category: "General",
-          price: 0,
-          views: Math.floor(Math.random() * 4500) + 1200,
-          embedUrl: `https://www.youtube.com/embed/${id}`
-        });
-      }
-    }
+    const parsedVideos = await ytLoadPlaylistVideos(playlistId);
     return res.json({
       success: true,
       playlistId,
@@ -160284,7 +160524,7 @@ app.post("/api/admin/videos/youtube-playlist", authenticateToken, requireAdminRo
       videos: parsedVideos
     });
   } catch (err) {
-    return res.status(400).json({ error: err.message || "Could not load playlist. Please verify the link is public." });
+    return res.status(400).json({ error: `Could not load playlist (${err.message || "YouTube unavailable"}). Please make sure the playlist is public and try again.` });
   }
 });
 app.patch("/api/admin/videos/:id/views", authenticateToken, requireAdminRole, async (req, res) => {

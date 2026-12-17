@@ -55,6 +55,7 @@ import {
   Pause,
   Ban,
   Edit2,
+  Upload,
   X,
   Award,
   DollarSign,
@@ -225,6 +226,17 @@ export const AdminDashboardPage: React.FC = () => {
   const [rejectingAdId, setRejectingAdId] = useState<string | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
   const [actionMessage, setActionMessage] = useState('');
+  const [editingAdminAd, setEditingAdminAd] = useState<any | null>(null);
+  const [adminAdTitle, setAdminAdTitle] = useState('');
+  const [adminAdDesc, setAdminAdDesc] = useState('');
+  const [adminAdTargetUrl, setAdminAdTargetUrl] = useState('');
+  const [adminAdMediaUrl, setAdminAdMediaUrl] = useState('');
+  const [adminAdMediaType, setAdminAdMediaType] = useState<'image' | 'video'>('image');
+  const [adminAdCtaText, setAdminAdCtaText] = useState('Learn More');
+  const [adminAdDailyBudget, setAdminAdDailyBudget] = useState(100);
+  const [adminAdCpm, setAdminAdCpm] = useState(20);
+  const [adminAdCpc, setAdminAdCpc] = useState(15);
+  const [savingAdminAd, setSavingAdminAd] = useState(false);
 
   // Video Management State
   const [videosList, setVideosList] = useState<AdminVideo[]>(() => {
@@ -338,6 +350,95 @@ export const AdminDashboardPage: React.FC = () => {
       }
     } catch (err) {
       console.error('Error updating ad status:', err);
+    }
+  };
+
+  const openAdminAdEdit = (ad: any) => {
+    setEditingAdminAd(ad);
+    setAdminAdTitle(ad.title || '');
+    setAdminAdDesc(ad.description || '');
+    setAdminAdTargetUrl(ad.target_url || ad.targetUrl || '');
+    setAdminAdMediaUrl(ad.media_url || ad.mediaUrl || '');
+    setAdminAdMediaType((ad.media_type || ad.mediaType || 'image') === 'video' ? 'video' : 'image');
+    setAdminAdCtaText(ad.cta_text || ad.ctaText || 'Learn More');
+    setAdminAdDailyBudget(Number(ad.daily_budget ?? ad.dailyBudget ?? 100));
+    setAdminAdCpm(Number(ad.cpm_bid ?? ad.cpmBid ?? 20));
+    setAdminAdCpc(Number(ad.cpc_bid ?? ad.cpcBid ?? 15));
+  };
+
+  const handleAdminAdMediaFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      alert('Please select an image file (PNG, JPG, WebP).');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let width = img.width;
+        let height = img.height;
+        const maxDim = 1200;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx?.drawImage(img, 0, 0, width, height);
+        setAdminAdMediaUrl(canvas.toDataURL('image/jpeg', 0.82));
+        setAdminAdMediaType('image');
+      };
+      img.src = event.target?.result as string;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleSaveAdminAd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAdminAd) return;
+    try {
+      setSavingAdminAd(true);
+      const token = getAuthToken();
+      const res = await fetch(`/api/ads/${editingAdminAd.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          title: adminAdTitle,
+          description: adminAdDesc,
+          targetUrl: adminAdTargetUrl,
+          mediaUrl: adminAdMediaUrl,
+          mediaType: adminAdMediaType,
+          ctaText: adminAdCtaText,
+          dailyBudget: adminAdDailyBudget,
+          cpmBid: adminAdCpm,
+          cpcBid: adminAdCpc
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to update ad banner.');
+      }
+      setActionMessage('Ad banner updated successfully!');
+      setTimeout(() => setActionMessage(''), 3000);
+      setEditingAdminAd(null);
+      loadAdminAds();
+    } catch (err: any) {
+      alert(err.message || 'Failed to update ad banner.');
+    } finally {
+      setSavingAdminAd(false);
     }
   };
 
@@ -1736,13 +1837,23 @@ export const AdminDashboardPage: React.FC = () => {
                               )}
                             </div>
 
-                            <button
-                              onClick={() => handleDeleteAd(ad.id)}
-                              className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 transition-colors"
-                              title="Delete Ad Campaign Permanently"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            <div className="flex items-center gap-2">
+                              <button
+                                onClick={() => openAdminAdEdit(ad)}
+                                className="px-3.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-all"
+                                title="Edit banner image, link, CTA and budget"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                                <span>Edit Banner</span>
+                              </button>
+                              <button
+                                onClick={() => handleDeleteAd(ad.id)}
+                                className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 transition-colors"
+                                title="Delete Ad Campaign Permanently"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           </div>
 
                           {/* Rejection Reason Form */}
@@ -2042,6 +2153,167 @@ export const AdminDashboardPage: React.FC = () => {
                     className="px-5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold disabled:opacity-50"
                   >
                     {savingAdminVideo ? 'Saving...' : 'Save Video Details'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Admin Edit Ad Banner Modal */}
+        {editingAdminAd && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+            <div className="max-w-lg w-full bg-[#131926] rounded-3xl border border-slate-800 p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <Edit2 className="w-5 h-5 text-amber-400" />
+                  <h3 className="font-black text-sm text-white">Admin Edit Ad Banner</h3>
+                </div>
+                <button
+                  onClick={() => setEditingAdminAd(null)}
+                  className="p-1.5 rounded-xl bg-slate-800 text-slate-400 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveAdminAd} className="space-y-4 text-xs">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1">Campaign Title *</label>
+                  <input
+                    type="text"
+                    required
+                    value={adminAdTitle}
+                    onChange={(e) => setAdminAdTitle(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-xl text-white outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1">Description</label>
+                  <textarea
+                    rows={2}
+                    value={adminAdDesc}
+                    onChange={(e) => setAdminAdDesc(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-xl text-white outline-none resize-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1">Banner Image / Media *</label>
+                  <div className="flex items-start gap-3">
+                    <div className="w-24 h-20 rounded-xl bg-black border border-slate-700 overflow-hidden shrink-0 flex items-center justify-center">
+                      {adminAdMediaUrl ? (
+                        adminAdMediaType === 'video' ? (
+                          <video src={adminAdMediaUrl} muted className="w-full h-full object-cover" />
+                        ) : (
+                          <img src={adminAdMediaUrl} alt="Banner preview" className="w-full h-full object-cover" />
+                        )
+                      ) : (
+                        <Megaphone className="w-6 h-6 text-slate-600" />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <input
+                        type="text"
+                        required
+                        value={adminAdMediaUrl}
+                        onChange={(e) => setAdminAdMediaUrl(e.target.value)}
+                        placeholder="https://... image/video URL or upload image"
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-xl text-white outline-none"
+                      />
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <label className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>Upload New Image</span>
+                          <input type="file" accept="image/*" onChange={handleAdminAdMediaFile} className="hidden" />
+                        </label>
+                        <select
+                          value={adminAdMediaType}
+                          onChange={(e) => setAdminAdMediaType(e.target.value as 'image' | 'video')}
+                          className="px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-xl text-[11px] text-white outline-none"
+                        >
+                          <option value="image">Image</option>
+                          <option value="video">Video</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1">Target Link *</label>
+                  <input
+                    type="url"
+                    required
+                    value={adminAdTargetUrl}
+                    onChange={(e) => setAdminAdTargetUrl(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-xl text-white outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1">CTA Button Text</label>
+                    <select
+                      value={adminAdCtaText}
+                      onChange={(e) => setAdminAdCtaText(e.target.value)}
+                      className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-xl text-white outline-none"
+                    >
+                      <option value="Learn More">Learn More</option>
+                      <option value="Shop Now">Shop Now</option>
+                      <option value="Visit Website">Visit Website</option>
+                      <option value="Subscribe">Subscribe</option>
+                      <option value="Contact Us">Contact Us</option>
+                      <option value="Download App">Download App</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1">Daily Budget (RWF)</label>
+                    <input
+                      type="number"
+                      min={100}
+                      value={adminAdDailyBudget}
+                      onChange={(e) => setAdminAdDailyBudget(Math.max(100, Number(e.target.value) || 100))}
+                      className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-xl text-white outline-none font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1">CPM Bid (1k Views)</label>
+                    <input
+                      type="number"
+                      min={10}
+                      value={adminAdCpm}
+                      onChange={(e) => setAdminAdCpm(Math.max(10, Number(e.target.value) || 10))}
+                      className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-xl text-amber-400 outline-none font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1">CPC Bid (Per Click)</label>
+                    <input
+                      type="number"
+                      min={5}
+                      value={adminAdCpc}
+                      onChange={(e) => setAdminAdCpc(Math.max(5, Number(e.target.value) || 5))}
+                      className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 focus:border-purple-500 rounded-xl text-purple-400 outline-none font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setEditingAdminAd(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingAdminAd}
+                    className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-black disabled:opacity-50"
+                  >
+                    {savingAdminAd ? 'Saving...' : 'Save Banner Changes'}
                   </button>
                 </div>
               </form>

@@ -27,6 +27,8 @@ import {
   Phone,
   Mail,
   Calendar,
+  Send,
+  MessageCircle,
   X
 } from 'lucide-react';
 import { getAuthToken } from '../../services/api';
@@ -35,12 +37,21 @@ interface AdminUserDetailModalProps {
   userId: string;
   onClose: () => void;
   onUserUpdated: () => void;
+  autoOpenEmail?: boolean;
 }
+
+const buildWhatsAppLink = (phone?: string) => {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('250')) return `https://wa.me/${digits}`;
+  return `https://wa.me/250${digits.replace(/^0+/, '')}`;
+};
 
 export const AdminUserDetailModal: React.FC<AdminUserDetailModalProps> = ({
   userId,
   onClose,
-  onUserUpdated
+  onUserUpdated,
+  autoOpenEmail = false
 }) => {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
@@ -124,6 +135,50 @@ export const AdminUserDetailModal: React.FC<AdminUserDetailModalProps> = ({
   };
 
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [showEmailCompose, setShowEmailCompose] = useState(false);
+  const [emailSubject, setEmailSubject] = useState('');
+  const [emailBody, setEmailBody] = useState('');
+  const [sendingEmail, setSendingEmail] = useState(false);
+
+  useEffect(() => {
+    if (autoOpenEmail && data?.user) {
+      setEmailSubject('');
+      setEmailBody('');
+      setShowEmailCompose(true);
+    }
+  }, [autoOpenEmail, data?.user?.id]);
+
+  const handleSendEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!emailSubject.trim() || !emailBody.trim()) {
+      setError('Please provide both an email subject and message.');
+      return;
+    }
+    setSendingEmail(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const token = getAuthToken();
+      const res = await fetch(`/api/admin/users/${userId}/email`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ subject: emailSubject.trim(), message: emailBody.trim() })
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(resData.error || 'Failed to send email.');
+      setSuccess(resData.message || 'Email sent successfully.');
+      setShowEmailCompose(false);
+      setEmailSubject('');
+      setEmailBody('');
+    } catch (err: any) {
+      setError(err.message || 'Failed to send email.');
+    } finally {
+      setSendingEmail(false);
+    }
+  };
 
   const handleRejectTransaction = async (tx: any) => {
     const input = window.prompt(
@@ -323,7 +378,33 @@ export const AdminUserDetailModal: React.FC<AdminUserDetailModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {data?.user?.phone && (
+            <a
+              href={buildWhatsAppLink(data.user.phone)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-xs font-bold border border-emerald-500/30 transition flex items-center gap-1.5"
+              title={`WhatsApp ${data.user.phone}`}
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>WhatsApp</span>
+            </a>
+          )}
+          {data?.user?.email && (
+            <button
+              onClick={() => {
+                setEmailSubject('');
+                setEmailBody('');
+                setShowEmailCompose(true);
+              }}
+              className="px-3.5 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 text-xs font-bold border border-blue-500/30 transition flex items-center gap-1.5"
+              title={`Email ${data.user.email}`}
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>Email User</span>
+            </button>
+          )}
           <button
             onClick={fetchUserDetails}
             disabled={loading}
@@ -830,6 +911,69 @@ export const AdminUserDetailModal: React.FC<AdminUserDetailModalProps> = ({
 
         </div>
       ) : null}
+
+      {showEmailCompose && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div className="w-full max-w-lg bg-[#101726] border border-slate-800 rounded-3xl p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Mail className="w-5 h-5 text-blue-400" />
+                <h3 className="font-black text-sm text-white">Compose Email to {data?.user?.name || 'User'}</h3>
+              </div>
+              <button
+                onClick={() => setShowEmailCompose(false)}
+                className="p-1.5 rounded-xl bg-slate-800 text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-[11px] text-slate-400">
+              To: <span className="text-slate-200 font-mono">{data?.user?.email || 'No email on file'}</span>
+            </div>
+            <form onSubmit={handleSendEmail} className="space-y-3 text-xs">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Subject</label>
+                <input
+                  type="text"
+                  required
+                  value={emailSubject}
+                  onChange={(e) => setEmailSubject(e.target.value)}
+                  placeholder="Message from BenixSpace Administration"
+                  className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Message (sent as HTML email)</label>
+                <textarea
+                  required
+                  rows={6}
+                  value={emailBody}
+                  onChange={(e) => setEmailBody(e.target.value)}
+                  placeholder="Write your message to the user..."
+                  className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white outline-none focus:border-blue-500 resize-none"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowEmailCompose(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={sendingEmail || !data?.user?.email}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{sendingEmail ? 'Sending...' : 'Send HTML Email'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
     </div>
   );

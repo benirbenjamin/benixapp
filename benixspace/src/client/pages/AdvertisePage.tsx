@@ -174,6 +174,7 @@ export const AdvertisePage: React.FC = () => {
           mediaType,
           mediaUrl,
           targetAudience,
+          ctaText,
           dailyBudget,
           durationDays: targetMode === 'duration' ? durationDays : Math.max(1, Math.round(targetQuota / Math.max(1, metrics.estimatedDailyImpressions))),
           cpmBid,

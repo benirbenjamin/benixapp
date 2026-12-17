@@ -11,7 +11,9 @@ import {
   AlertTriangle,
   ArrowRight,
   Clock,
-  Sparkles
+  Sparkles,
+  Mail,
+  MessageCircle
 } from 'lucide-react';
 import { getAuthToken } from '../../services/api';
 import { AdminUserDetailModal } from './AdminUserDetailModal';
@@ -30,6 +32,14 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState<string>('');
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  const [autoOpenEmail, setAutoOpenEmail] = useState(false);
+
+  const buildWhatsAppLink = (phone?: string) => {
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('250')) return `https://wa.me/${digits}`;
+    return `https://wa.me/250${digits.replace(/^0+/, '')}`;
+  };
 
   const fetchUsers = async () => {
     setLoading(true);
@@ -83,8 +93,12 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
     return (
       <AdminUserDetailModal
         userId={selectedUserId}
-        onClose={() => setSelectedUserId(null)}
+        onClose={() => {
+          setSelectedUserId(null);
+          setAutoOpenEmail(false);
+        }}
         onUserUpdated={fetchUsers}
+        autoOpenEmail={autoOpenEmail}
       />
     );
   }
@@ -179,7 +193,10 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                 {filtered.map((u) => (
                   <tr
                     key={u.id}
-                    onClick={() => setSelectedUserId(u.id)}
+                    onClick={() => {
+                      setAutoOpenEmail(false);
+                      setSelectedUserId(u.id);
+                    }}
                     className="hover:bg-slate-800/40 transition-colors cursor-pointer group"
                   >
                     <td className="p-3.5">
@@ -231,16 +248,46 @@ export const AdminUsersPanel: React.FC<AdminUsersPanelProps> = ({
                     </td>
 
                     <td className="p-3.5 text-right">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedUserId(u.id);
-                        }}
-                        className="px-3 py-1.5 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 text-xs font-bold transition-all inline-flex items-center gap-1"
-                      >
-                        <span>Manage User</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="inline-flex items-center gap-1.5 justify-end flex-wrap">
+                        {u.phone && (
+                          <a
+                            href={buildWhatsAppLink(u.phone)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="px-2.5 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-bold transition-all inline-flex items-center gap-1"
+                            title={`WhatsApp ${u.phone}`}
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            <span>WhatsApp</span>
+                          </a>
+                        )}
+                        {u.email && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setAutoOpenEmail(true);
+                              setSelectedUserId(u.id);
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 text-xs font-bold transition-all inline-flex items-center gap-1"
+                            title={`Email ${u.email}`}
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                            <span>Email</span>
+                          </button>
+                        )}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setAutoOpenEmail(false);
+                            setSelectedUserId(u.id);
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 text-xs font-bold transition-all inline-flex items-center gap-1"
+                        >
+                          <span>Manage User</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}

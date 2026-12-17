@@ -32,6 +32,7 @@ import {
   Lock,
   User,
   ArrowLeft,
+  Upload,
   Megaphone,
   Pause,
   Play,
@@ -156,6 +157,8 @@ export const DashboardPage: React.FC = () => {
   const [editTitle, setEditTitle] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [editTargetUrl, setEditTargetUrl] = useState('');
+  const [editMediaUrl, setEditMediaUrl] = useState('');
+  const [editMediaType, setEditMediaType] = useState<'image' | 'video'>('image');
   const [editCtaText, setEditCtaText] = useState('Learn More');
   const [editDailyBudget, setEditDailyBudget] = useState(100);
   const [editCpmBid, setEditCpmBid] = useState(20);
@@ -214,11 +217,50 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
+  const handleEditMediaFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      alert('Please select an image file (PNG, JPG, WebP).');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let width = img.width;
+        let height = img.height;
+        const maxDim = 1200;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx?.drawImage(img, 0, 0, width, height);
+        setEditMediaUrl(canvas.toDataURL('image/jpeg', 0.82));
+        setEditMediaType('image');
+      };
+      img.src = event.target?.result as string;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
   const openEditModal = (c: any) => {
     setEditingCampaign(c);
     setEditTitle(c.title || '');
     setEditDesc(c.description || '');
     setEditTargetUrl(c.targetUrl || c.target_url || '');
+    setEditMediaUrl(c.mediaUrl || c.media_url || '');
+    setEditMediaType((c.mediaType || c.media_type || 'image') === 'video' ? 'video' : 'image');
     setEditCtaText(c.ctaText || c.cta_text || 'Learn More');
     setEditDailyBudget(Number(c.dailyBudget ?? c.daily_budget ?? 100));
     setEditCpmBid(Number(c.cpmBid ?? c.cpm_bid ?? 20));
@@ -241,6 +283,8 @@ export const DashboardPage: React.FC = () => {
           title: editTitle,
           description: editDesc,
           targetUrl: editTargetUrl,
+          mediaUrl: editMediaUrl,
+          mediaType: editMediaType,
           ctaText: editCtaText,
           dailyBudget: editDailyBudget,
           cpmBid: editCpmBid,
@@ -2018,6 +2062,50 @@ export const DashboardPage: React.FC = () => {
                   onChange={(e) => setEditDesc(e.target.value)}
                   className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-xl text-white outline-none resize-none"
                 />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 uppercase mb-1">
+                  Banner Image / Media *
+                </label>
+                <div className="flex items-start gap-3">
+                  <div className="w-24 h-20 rounded-xl bg-black border border-slate-700 overflow-hidden shrink-0 flex items-center justify-center">
+                    {editMediaUrl ? (
+                      editMediaType === 'video' ? (
+                        <video src={editMediaUrl} muted className="w-full h-full object-cover" />
+                      ) : (
+                        <img src={editMediaUrl} alt="Banner preview" className="w-full h-full object-cover" />
+                      )
+                    ) : (
+                      <Megaphone className="w-6 h-6 text-slate-600" />
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <input
+                      type="text"
+                      required
+                      value={editMediaUrl}
+                      onChange={(e) => setEditMediaUrl(e.target.value)}
+                      placeholder="https://... image/video URL or upload new image"
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 focus:border-amber-500 rounded-xl text-white outline-none"
+                    />
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <label className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Upload New Image</span>
+                        <input type="file" accept="image/*" onChange={handleEditMediaFile} className="hidden" />
+                      </label>
+                      <select
+                        value={editMediaType}
+                        onChange={(e) => setEditMediaType(e.target.value as 'image' | 'video')}
+                        className="px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-xl text-[11px] text-white outline-none"
+                      >
+                        <option value="image">Image</option>
+                        <option value="video">Video</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div>
