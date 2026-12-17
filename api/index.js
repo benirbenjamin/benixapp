@@ -145334,7 +145334,7 @@ cloudRouter.get("/admin/users", authenticateToken, requireStaffRole, async (req,
          (SELECT COUNT(*)::int FROM cloud_deployments d WHERE d.user_id = u.id::text AND d.status <> 'deleted') AS deployment_count,
          (SELECT COUNT(*)::int FROM cloud_databases db WHERE db.user_id = u.id::text AND db.status <> 'deleted') AS database_count,
          (SELECT COUNT(*)::int FROM cloud_domains dm WHERE dm.user_id = u.id::text) AS domain_count
-       FROM users u
+       FROM core_users u
        LEFT JOIN LATERAL (
          SELECT cs.* FROM cloud_subscriptions cs
          WHERE cs.user_id = u.id::text
@@ -145387,7 +145387,7 @@ cloudRouter.put("/admin/users/:userId/plan", authenticateToken, requireStaffRole
   try {
     const userId = String(req.params.userId);
     const { planId, months: months2 = 1, status } = req.body || {};
-    const userRes = await query("SELECT id, email, name FROM users WHERE id::text = $1", [userId]);
+    const userRes = await query("SELECT id, email, name FROM core_users WHERE id::text = $1", [userId]);
     if (userRes.rowCount === 0) {
       return res.status(404).json({ success: false, error: "User not found." });
     }
@@ -150046,7 +150046,6 @@ async function ensureSuperAdminUser() {
 }
 ensureSuperAdminUser().catch((err) => console.warn("Superadmin auto-setup warning:", err.message));
 app.use("/api/cloud", cloudRouter);
-app.use("/api", cloudRouter);
 app.use(benixPayRouter);
 app.use(userPaymentRouter);
 var verificationCodes = /* @__PURE__ */ new Map();

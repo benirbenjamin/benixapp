@@ -479,7 +479,6 @@ ensureSuperAdminUser().catch((err) => console.warn('Superadmin auto-setup warnin
 
 // Benix Cloud & Manual Wallet Deposits Engine
 app.use('/api/cloud', cloudRouter);
-app.use('/api', cloudRouter);
 
 // Benix Pay Payment Gateway & Developer API
 app.use(benixPayRouter);
