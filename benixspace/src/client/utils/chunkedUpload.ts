@@ -56,6 +56,7 @@ export interface UploadOptions {
   onProgress?: (percent: number) => void;
   folder?: string;
   fileName?: string;
+  skipImageCompression?: boolean;
 }
 
 /**
@@ -70,7 +71,7 @@ export async function uploadChunksToServer(
   const token = getAuthToken();
 
   let fileToUpload: Blob = file;
-  if (file.type && file.type.startsWith('image/')) {
+  if (!options.skipImageCompression && file.type && file.type.startsWith('image/')) {
     fileToUpload = await compressImageClient(file as File, 1080, 0.72);
   }
 
@@ -141,7 +142,7 @@ export async function uploadDirectToR2(
   const token = getAuthToken();
 
   let fileToUpload: Blob = file;
-  if (file.type && file.type.startsWith('image/')) {
+  if (!options.skipImageCompression && file.type && file.type.startsWith('image/')) {
     fileToUpload = await compressImageClient(file as File, 1080, 0.72);
   }
 

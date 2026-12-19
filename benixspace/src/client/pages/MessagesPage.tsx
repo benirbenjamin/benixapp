@@ -9,6 +9,8 @@ import { formatCurrencyCompact } from '../utils/formatCurrency';
 import { getAuthToken } from '../services/api';
 import { decryptPayload } from '../utils/urlSecurity';
 import axios from 'axios';
+import { uploadFileInChunks } from '../utils/chunkedUpload';
+import { CHAT_MAX_VIDEO_BYTES, compressChatImage, compressChatVideo, formatBytes } from '../utils/chatMedia';
 import {
   MessageSquare,
   Send,
@@ -39,7 +41,11 @@ import {
   Globe,
   Sparkles,
   DollarSign,
-  Info
+  Info,
+  Trash2,
+  Edit2,
+  Image as ImageIcon,
+  Video
 } from 'lucide-react';
 
 interface ChatMessage {
@@ -51,6 +57,15 @@ interface ChatMessage {
   reaction?: string;
   isVoice?: boolean;
   voiceDuration?: string;
+  voiceUrl?: string;
+  messageType?: 'text' | 'voice' | 'image' | 'video';
+  mediaUrl?: string;
+  mediaMime?: string;
+  mediaSize?: number;
+  mediaDeleted?: boolean;
+  deletedForEveryone?: boolean;
+  isEdited?: boolean;
+  editedAt?: string;
   isPaid?: boolean;
 }
 
@@ -308,9 +323,18 @@ export const MessagesPage: React.FC = () => {
   const [broadcastMessage, setBroadcastMessage] = useState('');
   const [selectedBroadcastRecipientIds, setSelectedBroadcastRecipientIds] = useState<string[]>([]);
 
-  // Audio Voice Note Simulation
+  // Real Audio Voice Note Recording & Playback
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [isUploadingVoice, setIsUploadingVoice] = useState(false);
+  const [isUploadingMedia, setIsUploadingMedia] = useState(false);
+  const [mediaUploadStatus, setMediaUploadStatus] = useState('');
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
+  const [messageMenuId, setMessageMenuId] = useState<string | null>(null);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [editingMessageText, setEditingMessageText] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [deletingMessageId, setDeletingMessageId] = useState<string | null>(null);
 
   // Broadcasts list from database
   const [broadcastsList, setBroadcastsList] = useState<any[]>([]);
@@ -318,6 +342,37 @@ export const MessagesPage: React.FC = () => {
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const lastNotifiedMsgIdRef = useRef<string>('');
   const lastTotalUnreadRef = useRef<number>(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingStartRef = useRef<number>(0);
+  const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const voiceAudioRef = useRef<HTMLAudioElement | null>(null);
+  const chatFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const formatVoiceDuration = (totalSeconds: number) => {
+    const secs = Math.max(0, Math.floor(totalSeconds || 0));
+    const minutes = Math.floor(secs / 60);
+    const remainder = secs % 60;
+    return `${minutes}:${remainder.toString().padStart(2, '0')}`;
+  };
+
+  useEffect(() => {
+    return () => {
+      if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
+      try {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.stop();
+        }
+      } catch {}
+      try {
+        mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+      } catch {}
+      try {
+        voiceAudioRef.current?.pause();
+      } catch {}
+    };
+  }, []);
 
   // Load user's unlocked contacts list
   const fetchUnlockedContacts = () => {
@@ -739,18 +794,40 @@ export const MessagesPage: React.FC = () => {
     }
   };
 
-  const handleSendMessage = (textToSend?: string, isVoice = false) => {
+  const handleSendMessage = (
+    textToSend?: string,
+    isVoice = false,
+    voiceMeta?: { voiceUrl?: string; voiceDuration?: string },
+    attachmentMeta?: { messageType: 'image' | 'video'; mediaUrl: string; mediaMime?: string; mediaSize?: number }
+  ) => {
     if (!user) {
       setShowAuthModal(true);
       return;
     }
 
-    const text = (textToSend || inputMessage).trim();
-    if (!text || !activeConversation) return;
+    const isAttachment = Boolean(attachmentMeta?.mediaUrl || attachmentMeta?.messageType);
+    const isVoiceMessage = Boolean(isVoice) && !isAttachment;
+    const messageType: 'text' | 'voice' | 'image' | 'video' = isAttachment
+      ? (attachmentMeta!.messageType as 'image' | 'video')
+      : isVoiceMessage
+      ? 'voice'
+      : 'text';
+    const mediaUrl = isAttachment
+      ? String(attachmentMeta?.mediaUrl || '')
+      : isVoiceMessage
+      ? String(voiceMeta?.voiceUrl || '')
+      : undefined;
+    const mediaMime = isAttachment ? attachmentMeta?.mediaMime : undefined;
+    const mediaSize = isAttachment ? attachmentMeta?.mediaSize : undefined;
+    const captionText = String(textToSend !== undefined ? textToSend : inputMessage).trim();
+    const text = messageType === 'voice' ? 'Voice message' : captionText;
+
+    if (messageType === 'voice' ? !mediaUrl : messageType === 'image' || messageType === 'video' ? !mediaUrl : !text) return;
+    if (!activeConversation) return;
 
     // Contact Moderation Check
-    if (!isVoice) {
-      const moderation = checkContactModerationText(text);
+    if (messageType === 'text' || ((messageType === 'image' || messageType === 'video') && captionText)) {
+      const moderation = checkContactModerationText(captionText);
       if (moderation.isViolation) {
         setModerationWarning(moderation.reason || 'Direct phone sharing is restricted. Use the Unlock Phone button.');
         return;
@@ -767,22 +844,40 @@ export const MessagesPage: React.FC = () => {
     setModerationWarning(null);
 
     const localMsgId = 'msg_' + Date.now();
+    const durationStr = messageType === 'voice' ? (voiceMeta?.voiceDuration || '0:00') : undefined;
     const newMsg: ChatMessage = {
       id: localMsgId,
       sender: 'me',
       text,
       time: formatRwandaTime(),
       status: 'sent',
-      isVoice,
-      voiceDuration: isVoice ? '0:07' : undefined
+      isVoice: messageType === 'voice',
+      voiceDuration: durationStr,
+      voiceUrl: messageType === 'voice' ? mediaUrl : undefined,
+      messageType,
+      mediaUrl,
+      mediaMime,
+      mediaSize,
+      isEdited: false,
+      deletedForEveryone: false,
+      mediaDeleted: false
     };
+
+    const lastPreview =
+      messageType === 'voice'
+        ? '🎤 Voice message'
+        : messageType === 'image'
+        ? '📷 Photo'
+        : messageType === 'video'
+        ? '🎥 Video'
+        : captionText;
 
     setConversations((prev) =>
       prev.map((c) => {
         if (c.partnerId === activeConversation.partnerId) {
           return {
             ...c,
-            lastMessage: isVoice ? '🎤 Voice message' : text,
+            lastMessage: lastPreview,
             lastMessageTime: 'Just now',
             messages: [...c.messages, newMsg]
           };
@@ -791,7 +886,7 @@ export const MessagesPage: React.FC = () => {
       })
     );
 
-    if (!textToSend) setInputMessage('');
+    if (textToSend === undefined) setInputMessage('');
     notificationSound.playNotificationChime();
 
     // Call backend to handle pay-as-you-chat & creator split
@@ -802,9 +897,14 @@ export const MessagesPage: React.FC = () => {
           '/api/chat/send-message',
           {
             recipientId: activeConversation.partnerId,
-            message: text,
-            isVoice,
-            voiceDuration: isVoice ? '0:07' : undefined
+            message: captionText,
+            isVoice: messageType === 'voice',
+            voiceDuration: durationStr,
+            voiceUrl: messageType === 'voice' ? mediaUrl : undefined,
+            messageType,
+            mediaUrl: mediaUrl || undefined,
+            mediaMime: mediaMime || undefined,
+            mediaSize: mediaSize || undefined
           },
           { headers: { Authorization: `Bearer ${token}` } }
         )
@@ -848,6 +948,361 @@ export const MessagesPage: React.FC = () => {
           }
         });
     }
+  };
+
+  const uploadAndSendVoiceNote = async (blob: Blob, durationStr: string) => {
+    setIsUploadingVoice(true);
+    try {
+      const cleanMime = (blob.type || 'audio/webm').split(';')[0];
+      const ext = cleanMime.includes('mp4') ? 'm4a' : cleanMime.includes('ogg') ? 'ogg' : 'webm';
+      const voiceFile = new File([blob], `chat_voice_${Date.now()}.${ext}`, { type: cleanMime });
+      const url = await uploadFileInChunks(voiceFile, {
+        folder: 'chat-voice',
+        fileName: voiceFile.name,
+        skipImageCompression: true
+      });
+      if (!url) throw new Error('Failed to upload voice note.');
+      handleSendMessage('', true, { voiceUrl: url, voiceDuration: durationStr });
+    } catch (err: any) {
+      alert(err?.response?.data?.error || err?.message || 'Failed to send voice note.');
+    } finally {
+      setIsUploadingVoice(false);
+    }
+  };
+
+  const handleChatFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!user) {
+      setShowAuthModal(true);
+      return;
+    }
+    if (!activeConversation) return;
+
+    const isImage = file.type.startsWith('image/');
+    const isVideo = file.type.startsWith('video/');
+    if (!isImage && !isVideo) {
+      alert('Only images and videos can be sent in chat.');
+      return;
+    }
+    if (isVideo && file.size > CHAT_MAX_VIDEO_BYTES) {
+      alert(`Video is too large (${formatBytes(file.size)}). Maximum allowed is 50 MB.`);
+      return;
+    }
+
+    // Wallet check before uploading (avoid wasting upload if message cannot be sent)
+    const available = (wallet?.balance || 0) + (wallet?.bonus_balance || 0);
+    if (activeConversation.partnerId !== 'support' && !partnerStatus.isFree && available < partnerStatus.messageCost) {
+      setShowWalletModal(true);
+      return;
+    }
+
+    setIsUploadingMedia(true);
+    try {
+      let processed: File = file;
+      if (isImage) {
+        setMediaUploadStatus('Compressing image...');
+        processed = await compressChatImage(file);
+      } else {
+        setMediaUploadStatus('Compressing video 0%...');
+        processed = await compressChatVideo(file, (pct) => {
+          setMediaUploadStatus(`Compressing video ${pct}%...`);
+        });
+      }
+
+      if (isVideo && processed.size > CHAT_MAX_VIDEO_BYTES) {
+        alert(`Video is still too large (${formatBytes(processed.size)}). Please choose a shorter or smaller video (max 50 MB).`);
+        return;
+      }
+
+      setMediaUploadStatus(`Uploading ${isImage ? 'image' : 'video'} 0%...`);
+      const url = await uploadFileInChunks(processed, {
+        folder: 'chat',
+        fileName: processed.name,
+        skipImageCompression: true,
+        onProgress: (pct) => {
+          setMediaUploadStatus(`Uploading ${isImage ? 'image' : 'video'} ${pct}%...`);
+        }
+      });
+      if (!url) throw new Error('Upload failed. Please try again.');
+
+      handleSendMessage(undefined, false, undefined, {
+        messageType: isImage ? 'image' : 'video',
+        mediaUrl: url,
+        mediaMime: processed.type || file.type,
+        mediaSize: processed.size
+      });
+    } catch (err: any) {
+      alert(err?.response?.data?.error || err?.message || 'Failed to send media.');
+    } finally {
+      setIsUploadingMedia(false);
+      setMediaUploadStatus('');
+    }
+  };
+
+  const handleStartEditMessage = (msg: ChatMessage) => {
+    setEditingMessageId(msg.id);
+    setEditingMessageText(msg.text || '');
+    setMessageMenuId(null);
+  };
+
+  const handleSaveEditMessage = async (msg: ChatMessage) => {
+    const newText = editingMessageText.trim();
+    if (!newText) {
+      alert('Message cannot be empty.');
+      return;
+    }
+    if (!activeConversation) return;
+    setSavingEdit(true);
+    try {
+      const isLocalOnly = activeConversation.partnerId === 'support' || activeConversation.isGroup;
+      if (!isLocalOnly) {
+        const token = getAuthToken() || contextToken;
+        await axios.patch(
+          `/api/chat/messages/${encodeURIComponent(msg.id)}/edit`,
+          { message: newText },
+          { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+        );
+      }
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.partnerId !== activeConversation.partnerId) return c;
+          const updated = c.messages.map((m) =>
+            m.id === msg.id ? { ...m, text: newText, isEdited: true, editedAt: new Date().toISOString() } : m
+          );
+          const last = updated[updated.length - 1];
+          const lastPreview = last
+            ? last.deletedForEveryone
+              ? 'This message was deleted'
+              : last.messageType === 'voice' || last.isVoice
+              ? '🎤 Voice message'
+              : last.messageType === 'image'
+              ? '📷 Photo'
+              : last.messageType === 'video'
+              ? '🎥 Video'
+              : last.text
+            : c.lastMessage;
+          return { ...c, messages: updated, lastMessage: lastPreview };
+        })
+      );
+      setEditingMessageId(null);
+      setEditingMessageText('');
+    } catch (err: any) {
+      alert(err?.response?.data?.error || err?.message || 'Failed to edit message.');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleDeleteMessage = async (msg: ChatMessage, scope: 'me' | 'everyone') => {
+    const confirmText = scope === 'everyone'
+      ? 'Delete this message for everyone? This cannot be undone.'
+      : 'Delete this message for you? It will remain visible to the other person.';
+    if (!window.confirm(confirmText)) return;
+    if (!activeConversation) return;
+    setDeletingMessageId(msg.id);
+    try {
+      const isLocalOnly = activeConversation.partnerId === 'support' || activeConversation.isGroup;
+      if (!isLocalOnly) {
+        const token = getAuthToken() || contextToken;
+        await axios.post(
+          `/api/chat/messages/${encodeURIComponent(msg.id)}/delete`,
+          { scope },
+          { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+        );
+      }
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.partnerId !== activeConversation.partnerId) return c;
+          let updated: ChatMessage[];
+          if (scope === 'me') {
+            updated = c.messages.filter((m) => m.id !== msg.id);
+          } else {
+            updated = c.messages.map((m) =>
+              m.id === msg.id
+                ? {
+                    ...m,
+                    deletedForEveryone: true,
+                    mediaDeleted: true,
+                    mediaUrl: undefined,
+                    voiceUrl: undefined,
+                    text: ''
+                  }
+                : m
+            );
+          }
+          const last = updated[updated.length - 1];
+          const lastPreview = last
+            ? last.deletedForEveryone
+              ? 'This message was deleted'
+              : last.messageType === 'voice' || last.isVoice
+              ? '🎤 Voice message'
+              : last.messageType === 'image'
+              ? '📷 Photo'
+              : last.messageType === 'video'
+              ? '🎥 Video'
+              : last.text
+            : 'No messages yet';
+          return { ...c, messages: updated, lastMessage: lastPreview };
+        })
+      );
+      setMessageMenuId(null);
+    } catch (err: any) {
+      alert(err?.response?.data?.error || err?.message || 'Failed to delete message.');
+    } finally {
+      setDeletingMessageId(null);
+    }
+  };
+
+  const startVoiceRecording = async () => {
+    if (!user) {
+      setShowAuthModal(true);
+      return;
+    }
+    if (isRecordingVoice || isUploadingVoice) return;
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function' ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      alert('Voice recording is not supported in this browser. Please use a modern browser like Chrome, Edge, or Safari.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferredTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+        'audio/ogg'
+      ];
+      let chosenMime = '';
+      for (const t of preferredTypes) {
+        try {
+          if (MediaRecorder.isTypeSupported(t)) {
+            chosenMime = t;
+            break;
+          }
+        } catch {}
+      }
+
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime, audioBitsPerSecond: 32000 })
+        : new MediaRecorder(stream, { audioBitsPerSecond: 32000 });
+      mediaStreamRef.current = stream;
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+      recordingStartRef.current = Date.now();
+      setRecordingSeconds(0);
+
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        if (recordingTimerRef.current) {
+          clearInterval(recordingTimerRef.current);
+          recordingTimerRef.current = null;
+        }
+        const elapsedMs = Date.now() - recordingStartRef.current;
+        const seconds = Math.max(1, Math.min(300, Math.round(elapsedMs / 1000)));
+        setIsRecordingVoice(false);
+        setRecordingSeconds(0);
+
+        try {
+          stream.getTracks().forEach((track) => track.stop());
+        } catch {}
+        mediaStreamRef.current = null;
+
+        const chunks = audioChunksRef.current;
+        audioChunksRef.current = [];
+        const blob = new Blob(chunks, { type: recorder.mimeType || chosenMime || 'audio/webm' });
+        if (blob.size < 200) {
+          alert('No audio was captured. Please check your microphone and try again.');
+          return;
+        }
+
+        await uploadAndSendVoiceNote(blob, formatVoiceDuration(seconds));
+      };
+
+      recorder.start(250);
+      setIsRecordingVoice(true);
+      recordingTimerRef.current = setInterval(() => {
+        const elapsed = Math.floor((Date.now() - recordingStartRef.current) / 1000);
+        setRecordingSeconds(elapsed);
+        if (elapsed >= 300 && mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.stop();
+        }
+      }, 250);
+    } catch (err: any) {
+      console.error('Start voice recording error:', err);
+      try {
+        mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+      } catch {}
+      mediaStreamRef.current = null;
+      setIsRecordingVoice(false);
+      if (err?.name === 'NotAllowedError' || err?.name === 'SecurityError') {
+        alert('Microphone permission was denied. Please allow microphone access in your browser settings and try again.');
+      } else if (err?.name === 'NotFoundError') {
+        alert('No microphone was found on this device.');
+      } else {
+        alert(err?.message || 'Could not start voice recording. Please check your microphone.');
+      }
+    }
+  };
+
+  const stopVoiceRecording = () => {
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        setIsRecordingVoice(false);
+      }
+    } else {
+      setIsRecordingVoice(false);
+    }
+  };
+
+  const toggleVoicePlayback = (msg: ChatMessage) => {
+    if (!msg.voiceUrl) {
+      alert('This voice note has no audio attached.');
+      return;
+    }
+    if (playingVoiceId === msg.id) {
+      try {
+        voiceAudioRef.current?.pause();
+      } catch {}
+      setPlayingVoiceId(null);
+      return;
+    }
+    try {
+      voiceAudioRef.current?.pause();
+    } catch {}
+    const audio = new Audio(msg.voiceUrl);
+    voiceAudioRef.current = audio;
+    audio.onended = () => setPlayingVoiceId(null);
+    audio.onerror = () => {
+      setPlayingVoiceId(null);
+      alert('Unable to play this voice note.');
+    };
+    audio
+      .play()
+      .then(() => setPlayingVoiceId(msg.id))
+      .catch(() => {
+        setPlayingVoiceId(null);
+        alert('Unable to play this voice note. Please check your browser audio permissions.');
+      });
   };
 
   const handleCreateGroup = async (e: React.FormEvent) => {
@@ -1501,6 +1956,16 @@ export const MessagesPage: React.FC = () => {
 
                   {activeConversation.messages.map((msg) => {
                     const isMe = msg.sender === 'me';
+                    const viewerIsAdmin = ['admin', 'superadmin'].includes(String((user as any)?.role || '').toLowerCase());
+                    const msgType = msg.messageType || (msg.isVoice ? 'voice' : 'text');
+                    const isDeletedEveryone = Boolean(msg.deletedForEveryone);
+                    const isEditing = editingMessageId === msg.id;
+                    const canEdit = isMe && !isDeletedEveryone && msgType !== 'voice' && !msg.isVoice;
+                    const canDeleteForEveryone = isMe && !isDeletedEveryone;
+                    const canDeleteForMe = !isDeletedEveryone && !(viewerIsAdmin && !isMe);
+                    const showMenu = !isDeletedEveryone && (canEdit || canDeleteForMe || canDeleteForEveryone);
+                    const hasCaption = msgType === 'image' || msgType === 'video' ? Boolean((msg.text || '').trim()) && !msg.text.startsWith('/api/media/') && !msg.text.startsWith('http') : false;
+
                     return (
                       <div
                         key={msg.id}
@@ -1513,23 +1978,94 @@ export const MessagesPage: React.FC = () => {
                               : 'bg-[#202C33] text-slate-100 rounded-tl-none border border-[#2A3942]/60'
                           }`}
                         >
-                          {msg.isVoice ? (
+                          {isEditing ? (
+                            <div className="space-y-2 min-w-[220px]">
+                              <textarea
+                                rows={2}
+                                value={editingMessageText}
+                                onChange={(e) => setEditingMessageText(e.target.value)}
+                                className="w-full p-2 rounded-xl bg-[#111B21] border border-slate-600 text-white text-xs outline-none focus:border-emerald-500 resize-none"
+                                autoFocus
+                              />
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => { setEditingMessageId(null); setEditingMessageText(''); }}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-[10px] font-bold"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingEdit || !editingMessageText.trim()}
+                                  onClick={() => handleSaveEditMessage(msg)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold disabled:opacity-50"
+                                >
+                                  {savingEdit ? 'Saving...' : 'Save'}
+                                </button>
+                              </div>
+                            </div>
+                          ) : isDeletedEveryone ? (
+                            <p className="italic text-slate-400 py-1">This message was deleted</p>
+                          ) : msgType === 'voice' || msg.isVoice ? (
                             <div className="flex items-center gap-3 py-1">
                               <button
-                                onClick={() => setPlayingVoiceId(playingVoiceId === msg.id ? null : msg.id)}
-                                className="w-8 h-8 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-md shrink-0"
+                                type="button"
+                                onClick={() => toggleVoicePlayback(msg)}
+                                disabled={!msg.voiceUrl}
+                                className="w-8 h-8 rounded-full bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-600 text-white flex items-center justify-center shadow-md shrink-0 transition-colors"
+                                title={msg.voiceUrl ? 'Play / Pause voice note' : 'Audio expired or unavailable'}
                               >
                                 {playingVoiceId === msg.id ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
                               </button>
                               <div className="flex-1">
                                 <div className="h-1.5 w-32 bg-slate-600 rounded-full overflow-hidden">
-                                  <div className={`h-full bg-emerald-400 ${playingVoiceId === msg.id ? 'w-full transition-all duration-3000' : 'w-1/3'}`} />
+                                  <div className={`h-full bg-emerald-400 transition-all ${playingVoiceId === msg.id ? 'w-full duration-1000' : 'w-1/3'}`} />
                                 </div>
-                                <span className="text-[9px] text-slate-400 mt-1 block">{msg.voiceDuration || '0:07'}</span>
+                                <span className="text-[9px] text-slate-400 mt-1 block">
+                                  {msg.mediaDeleted || !msg.voiceUrl
+                                    ? 'Voice note expired'
+                                    : playingVoiceId === msg.id
+                                    ? 'Playing'
+                                    : 'Voice note'} • {msg.voiceDuration || '0:00'}
+                                </span>
                               </div>
                             </div>
+                          ) : msgType === 'image' ? (
+                            msg.mediaDeleted || !msg.mediaUrl ? (
+                              <div className="flex items-center gap-2 italic text-slate-400 py-2">
+                                <ImageIcon className="w-4 h-4" /> Photo expired after 15 days
+                              </div>
+                            ) : (
+                              <div className="space-y-1.5">
+                                <img
+                                  src={msg.mediaUrl}
+                                  alt="Chat attachment"
+                                  loading="lazy"
+                                  onClick={() => window.open(msg.mediaUrl, '_blank', 'noopener,noreferrer')}
+                                  className="rounded-xl max-h-72 max-w-full object-contain cursor-zoom-in bg-black/20"
+                                />
+                                {hasCaption && <p className="whitespace-pre-wrap break-words">{msg.text}</p>}
+                              </div>
+                            )
+                          ) : msgType === 'video' ? (
+                            msg.mediaDeleted || !msg.mediaUrl ? (
+                              <div className="flex items-center gap-2 italic text-slate-400 py-2">
+                                <Video className="w-4 h-4" /> Video expired after 15 days
+                              </div>
+                            ) : (
+                              <div className="space-y-1.5">
+                                <video
+                                  src={msg.mediaUrl}
+                                  controls
+                                  playsInline
+                                  className="rounded-xl max-h-72 max-w-full bg-black"
+                                />
+                                {hasCaption && <p className="whitespace-pre-wrap break-words">{msg.text}</p>}
+                              </div>
+                            )
                           ) : (
-                            <p>{msg.text}</p>
+                            <p className="whitespace-pre-wrap break-words">{msg.text}</p>
                           )}
 
                           <div
@@ -1538,6 +2074,9 @@ export const MessagesPage: React.FC = () => {
                             }`}
                           >
                             <span>{msg.time}</span>
+                            {msg.isEdited && !isDeletedEveryone && (
+                              <span className="italic opacity-70">edited</span>
+                            )}
                             {isMe && (
                               <span className="inline-flex items-center ml-0.5">
                                 {msg.status === 'read' ? (
@@ -1549,7 +2088,56 @@ export const MessagesPage: React.FC = () => {
                                 )}
                               </span>
                             )}
+                            {showMenu && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setMessageMenuId(messageMenuId === msg.id ? null : msg.id);
+                                }}
+                                className="p-0.5 rounded hover:bg-black/20 opacity-70 group-hover:opacity-100 transition-opacity"
+                                title="Message options"
+                              >
+                                <MoreVertical className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
+
+                          {messageMenuId === msg.id && (
+                            <div
+                              className={`absolute z-30 bottom-7 ${isMe ? 'right-2' : 'left-2'} bg-[#111B21] border border-slate-700 rounded-xl shadow-2xl p-1 min-w-[160px] text-[11px]`}
+                            >
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEditMessage(msg)}
+                                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" /> Edit message
+                                </button>
+                              )}
+                              {canDeleteForMe && (
+                                <button
+                                  type="button"
+                                  disabled={deletingMessageId === msg.id}
+                                  onClick={() => handleDeleteMessage(msg, 'me')}
+                                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800 text-rose-300 flex items-center gap-2 disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" /> Delete for me
+                                </button>
+                              )}
+                              {canDeleteForEveryone && (
+                                <button
+                                  type="button"
+                                  disabled={deletingMessageId === msg.id}
+                                  onClick={() => handleDeleteMessage(msg, 'everyone')}
+                                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-rose-950/60 text-rose-300 flex items-center gap-2 disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" /> Delete for everyone
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -1568,6 +2156,35 @@ export const MessagesPage: React.FC = () => {
                     </button>
                   ))}
                 </div>
+
+                {/* Voice Recording Status Bar */}
+                {isRecordingVoice && (
+                  <div className="px-3 py-2 bg-rose-950/60 border-t border-rose-500/40 text-rose-200 text-[11px] flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 font-bold">
+                      <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
+                      Recording voice note... {formatVoiceDuration(recordingSeconds)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={stopVoiceRecording}
+                      className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold shadow"
+                    >
+                      Stop &amp; Send
+                    </button>
+                  </div>
+                )}
+                {isUploadingVoice && (
+                  <div className="px-3 py-2 bg-sky-950/50 border-t border-sky-500/30 text-sky-200 text-[11px] font-bold flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-sky-400 animate-ping" />
+                    Uploading voice note...
+                  </div>
+                )}
+                {isUploadingMedia && (
+                  <div className="px-3 py-2 bg-sky-950/50 border-t border-sky-500/30 text-sky-200 text-[11px] font-bold flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-sky-400 animate-ping" />
+                    {mediaUploadStatus || 'Uploading media...'}
+                  </div>
+                )}
 
                 {/* Message Input Composer */}
                 {!user ? (
@@ -1600,22 +2217,31 @@ export const MessagesPage: React.FC = () => {
                       className="flex-1 bg-[#2A3942] border border-transparent focus:border-emerald-500 rounded-2xl px-4 py-2.5 text-xs text-white placeholder-slate-400 focus:outline-none"
                     />
 
+                    <input ref={chatFileInputRef} type="file" accept="image/*,video/*" className="hidden" onChange={handleChatFileSelected} />
+                    <button
+                      type="button"
+                      onClick={() => chatFileInputRef.current?.click()}
+                      disabled={isUploadingMedia || isUploadingVoice || isRecordingVoice}
+                      className="p-2.5 rounded-2xl bg-[#2A3942] hover:bg-[#34444f] text-slate-300 transition-all disabled:opacity-40"
+                      title="Send photo or video (videos max 50 MB, compressed automatically)"
+                    >
+                      <Paperclip className="w-4 h-4" />
+                    </button>
+
                     {/* Voice Note Record Button */}
                     <button
                       type="button"
                       onClick={() => {
-                        setIsRecordingVoice(true);
-                        setTimeout(() => {
-                          setIsRecordingVoice(false);
-                          handleSendMessage('Voice note', true);
-                        }, 2000);
+                        if (isRecordingVoice) stopVoiceRecording();
+                        else startVoiceRecording();
                       }}
-                      className={`p-2.5 rounded-2xl transition-all ${
-                        isRecordingVoice ? 'bg-rose-600 text-white animate-pulse' : 'bg-[#2A3942] hover:bg-[#34444f] text-slate-300'
+                      disabled={isUploadingVoice || isUploadingMedia}
+                      className={`p-2.5 rounded-2xl transition-all disabled:opacity-50 ${
+                        isRecordingVoice ? 'bg-rose-600 text-white animate-pulse ring-2 ring-rose-400/60' : 'bg-[#2A3942] hover:bg-[#34444f] text-slate-300'
                       }`}
-                      title="Record Voice Note"
+                      title={isRecordingVoice ? 'Stop recording & send voice note' : 'Record Voice Note'}
                     >
-                      <Mic className="w-4 h-4" />
+                      {isRecordingVoice ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                     </button>
 
                     {activeConversation.partnerId !== 'support' && partnerStatus.partnerPrivacy === 'private' && !partnerStatus.isFree ? (

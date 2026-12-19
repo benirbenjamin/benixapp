@@ -152157,16 +152157,199 @@ async function ensureChatMessagesSchema() {
   });
   await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS creator_earning NUMERIC(15,2) DEFAULT 0`).catch(() => {
   });
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS message_type VARCHAR(20) DEFAULT 'text'`).catch(() => {
+  });
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS media_url TEXT`).catch(() => {
+  });
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS media_mime VARCHAR(120)`).catch(() => {
+  });
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS media_size BIGINT DEFAULT 0`).catch(() => {
+  });
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS is_edited BOOLEAN DEFAULT FALSE`).catch(() => {
+  });
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS edited_at TIMESTAMP WITH TIME ZONE`).catch(() => {
+  });
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS deleted_for_sender BOOLEAN DEFAULT FALSE`).catch(() => {
+  });
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS deleted_for_recipient BOOLEAN DEFAULT FALSE`).catch(() => {
+  });
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS deleted_for_everyone BOOLEAN DEFAULT FALSE`).catch(() => {
+  });
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP WITH TIME ZONE`).catch(() => {
+  });
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS media_deleted BOOLEAN DEFAULT FALSE`).catch(() => {
+  });
+  await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS media_deleted_at TIMESTAMP WITH TIME ZONE`).catch(() => {
+  });
 }
+function extractStoredMediaId(url2) {
+  if (!url2) return null;
+  const match = String(url2).match(/\/api\/media\/file\/([^/?#]+)/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+async function deleteChatMediaFile(mediaUrl) {
+  if (!mediaUrl) return;
+  const urlStr = String(mediaUrl);
+  try {
+    await StorageService.deleteFile(urlStr).catch(() => false);
+  } catch {
+  }
+  if (urlStr.startsWith("/uploads/")) {
+    try {
+      const key = urlStr.replace(/^\/uploads\/?/, "");
+      const localPath = path4.join(process.cwd(), "public", "uploads", key);
+      if (fs6.existsSync(localPath)) fs6.unlinkSync(localPath);
+    } catch {
+    }
+  }
+  const fileId = extractStoredMediaId(urlStr);
+  if (fileId) {
+    await query("DELETE FROM stored_media_files WHERE id = $1 OR file_name LIKE $2", [fileId, `${fileId}.%`]).catch(() => {
+    });
+    try {
+      const mediaDir = path4.join(process.cwd(), "public", "uploads", "media");
+      if (fs6.existsSync(mediaDir)) {
+        for (const f5 of fs6.readdirSync(mediaDir)) {
+          if (f5.startsWith(fileId)) {
+            try {
+              fs6.unlinkSync(path4.join(mediaDir, f5));
+            } catch {
+            }
+          }
+        }
+      }
+    } catch {
+    }
+  }
+}
+var lastChatMediaCleanupAt = 0;
+var chatMediaCleanupRunning = false;
+async function cleanupOldChatMedia() {
+  const now = Date.now();
+  if (chatMediaCleanupRunning || now - lastChatMediaCleanupAt < 10 * 60 * 1e3) return;
+  chatMediaCleanupRunning = true;
+  lastChatMediaCleanupAt = now;
+  try {
+    await ensureChatMessagesSchema();
+    const res = await query(`
+      SELECT id, media_url, message, message_type, is_voice
+      FROM chat_direct_messages
+      WHERE COALESCE(media_deleted, false) = false
+        AND media_url IS NOT NULL AND media_url <> ''
+        AND created_at < (CURRENT_TIMESTAMP - INTERVAL '15 days')
+        AND LOWER(COALESCE(status, '')) IN ('delivered', 'read')
+      LIMIT 500
+    `).catch(() => ({ rows: [] }));
+    for (const row of res.rows || []) {
+      await deleteChatMediaFile(row.media_url);
+      const msgText = String(row.message || "");
+      const clearText = !msgText || msgText.startsWith("/api/media/") || msgText.startsWith("/uploads/") || msgText.startsWith("http");
+      await query(
+        `UPDATE chat_direct_messages
+         SET media_url = NULL, media_deleted = true, media_deleted_at = CURRENT_TIMESTAMP,
+             message = CASE WHEN $1 = true THEN '' ELSE message END
+         WHERE id = $2`,
+        [clearText, row.id]
+      ).catch(() => {
+      });
+    }
+    const legacy = await query(`
+      SELECT id, message
+      FROM chat_direct_messages
+      WHERE COALESCE(media_deleted, false) = false AND is_voice = true
+        AND (message LIKE '/api/media/%' OR message LIKE '/uploads/%' OR message LIKE 'http%')
+        AND created_at < (CURRENT_TIMESTAMP - INTERVAL '15 days')
+        AND LOWER(COALESCE(status, '')) IN ('delivered', 'read')
+      LIMIT 500
+    `).catch(() => ({ rows: [] }));
+    for (const row of legacy.rows || []) {
+      await deleteChatMediaFile(row.message);
+      await query(
+        `UPDATE chat_direct_messages
+         SET media_url = NULL, media_deleted = true, media_deleted_at = CURRENT_TIMESTAMP, message = ''
+         WHERE id = $1`,
+        [row.id]
+      ).catch(() => {
+      });
+    }
+  } catch (err) {
+    console.warn("Chat media cleanup warning:", err?.message);
+  } finally {
+    chatMediaCleanupRunning = false;
+  }
+}
+app.post("/api/chat/upload-voice", authenticateToken, async (req, res) => {
+  try {
+    const { audioBase64, mimeType = "audio/webm" } = req.body || {};
+    if (!audioBase64) {
+      return res.status(400).json({ error: "Audio data is required." });
+    }
+    const raw = String(audioBase64).trim();
+    const matches = raw.match(/^data:([^;]+);base64,(.+)$/);
+    const cleanMime = matches ? matches[1] : String(mimeType || "audio/webm").split(";")[0];
+    const base64Data = matches ? matches[2] : raw;
+    const buffer = Buffer.from(base64Data, "base64");
+    if (!buffer.length) {
+      return res.status(400).json({ error: "Audio recording is empty." });
+    }
+    if (buffer.length > 20 * 1024 * 1024) {
+      return res.status(413).json({ error: "Voice note is too large (max 20MB)." });
+    }
+    await query(`
+      CREATE TABLE IF NOT EXISTS stored_media_files (
+        id VARCHAR(255) PRIMARY KEY,
+        file_name VARCHAR(500) NOT NULL,
+        mime_type VARCHAR(255) NOT NULL,
+        file_data BYTEA NOT NULL,
+        file_size BIGINT NOT NULL,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      )
+    `).catch(() => {
+    });
+    const ext = cleanMime.includes("mp4") ? "m4a" : cleanMime.includes("ogg") ? "ogg" : cleanMime.includes("wav") ? "wav" : cleanMime.includes("mpeg") ? "mp3" : "webm";
+    const fileId = "voice_" + Date.now() + "_" + crypto22.randomBytes(4).toString("hex");
+    const safeFileName = `${fileId}.${ext}`;
+    let finalUrl = "";
+    try {
+      const uploaded = await StorageService.uploadFile(safeFileName, cleanMime, buffer, "chat-voice");
+      finalUrl = uploaded.fileUrl;
+    } catch (storageErr) {
+      console.warn("[chat-voice] storage fallback:", storageErr?.message);
+    }
+    if (!finalUrl) {
+      await query(
+        `INSERT INTO stored_media_files (id, file_name, mime_type, file_data, file_size)
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING`,
+        [fileId, safeFileName, cleanMime, buffer, buffer.length]
+      );
+      finalUrl = `/api/media/file/${fileId}`;
+    }
+    return res.json({ success: true, url: finalUrl, mimeType: cleanMime, size: buffer.length });
+  } catch (err) {
+    console.error("Chat voice upload error:", err?.message);
+    return res.status(500).json({ error: err.message || "Failed to upload voice note." });
+  }
+});
 app.post("/api/chat/send-message", authenticateToken, async (req, res) => {
   try {
     const senderId = req.user.id;
-    const { recipientId, message, isVoice, voiceDuration } = req.body;
-    if (!recipientId || !message && !isVoice) {
+    const { recipientId, message, isVoice, voiceDuration, voiceUrl, messageType, mediaUrl, mediaMime, mediaSize } = req.body || {};
+    const rawType = String(messageType || "").toLowerCase();
+    const detectedType = rawType === "voice" || rawType === "image" || rawType === "video" ? rawType : isVoice ? "voice" : mediaUrl || voiceUrl ? String(mediaMime || "").startsWith("video") ? "video" : "image" : "text";
+    const isMediaMessage = detectedType === "voice" || detectedType === "image" || detectedType === "video";
+    const finalMediaUrl = String(mediaUrl || voiceUrl || "").trim() || null;
+    if (!recipientId || !message && !isMediaMessage && !finalMediaUrl) {
       return res.status(400).json({ error: "Recipient and message content required." });
     }
-    if (message && !isVoice) {
-      const moderation = checkContactModeration(message);
+    let storedMessage = String(message || "");
+    if (detectedType === "voice" && (!storedMessage || storedMessage === finalMediaUrl || storedMessage === voiceUrl)) {
+      storedMessage = "Voice message";
+    }
+    if ((detectedType === "image" || detectedType === "video") && storedMessage === finalMediaUrl) {
+      storedMessage = "";
+    }
+    if (storedMessage && detectedType !== "voice") {
+      const moderation = checkContactModeration(storedMessage);
       if (moderation.isViolation) {
         return res.status(400).json({
           error: "CONTACT_MODERATION_BLOCKED",
@@ -152232,14 +152415,33 @@ app.post("/api/chat/send-message", authenticateToken, async (req, res) => {
     const isRecipientOnline = recUser.rows[0]?.last_seen_at ? Date.now() - new Date(recUser.rows[0].last_seen_at).getTime() < 60 * 1e3 : false;
     const initialStatus = isRecipientOnline ? "delivered" : "sent";
     const msgId = "msg_" + Date.now() + "_" + Math.random().toString(36).substring(2, 7);
+    const cleanMediaMime = mediaMime ? String(mediaMime).split(";")[0].trim().slice(0, 120) : null;
+    const cleanMediaSize = Number(mediaSize) || 0;
     await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'sent';`).catch(() => {
     });
     await query(`ALTER TABLE chat_direct_messages ADD COLUMN IF NOT EXISTS read_at TIMESTAMP WITH TIME ZONE;`).catch(() => {
     });
     await query(
-      `INSERT INTO chat_direct_messages (id, sender_id, recipient_id, message, is_voice, voice_duration, is_paid, amount_paid, creator_earning, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [msgId, senderId, recipientId, message || "", !!isVoice, voiceDuration || null, isPaid, amountPaid, creatorEarning, initialStatus]
+      `INSERT INTO chat_direct_messages
+         (id, sender_id, recipient_id, message, is_voice, voice_duration, is_paid, amount_paid, creator_earning, status,
+          message_type, media_url, media_mime, media_size)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      [
+        msgId,
+        senderId,
+        recipientId,
+        storedMessage,
+        detectedType === "voice",
+        voiceDuration || null,
+        isPaid,
+        amountPaid,
+        creatorEarning,
+        initialStatus,
+        detectedType,
+        finalMediaUrl,
+        cleanMediaMime,
+        cleanMediaSize
+      ]
     );
     try {
       const senderName = req.user?.channel_name || req.user?.name || req.user?.email?.split("@")[0] || "Someone";
@@ -152249,7 +152451,7 @@ app.post("/api/chat/send-message", authenticateToken, async (req, res) => {
         [
           recipientId,
           `New message from ${senderName}`,
-          (message || "Sent an attachment").slice(0, 100),
+          (detectedType === "voice" ? "\u{1F3A4} Voice message" : detectedType === "image" ? "\u{1F4F7} Photo" : detectedType === "video" ? "\u{1F3A5} Video" : storedMessage || "Sent an attachment").slice(0, 100),
           `/messages?user=${encodeURIComponent(String(senderId))}`,
           JSON.stringify({ senderId, messageId: msgId })
         ]
@@ -152262,10 +152464,18 @@ app.post("/api/chat/send-message", authenticateToken, async (req, res) => {
       message: {
         id: msgId,
         sender: "me",
-        text: message || "",
+        text: storedMessage,
         time: formatRwandaTime(/* @__PURE__ */ new Date()),
-        isVoice: !!isVoice,
+        isVoice: detectedType === "voice",
         voiceDuration: voiceDuration || void 0,
+        voiceUrl: detectedType === "voice" ? finalMediaUrl || void 0 : void 0,
+        messageType: detectedType,
+        mediaUrl: finalMediaUrl || void 0,
+        mediaMime: cleanMediaMime || void 0,
+        mediaSize: cleanMediaSize || void 0,
+        isEdited: false,
+        deletedForEveryone: false,
+        mediaDeleted: false,
         isPaid,
         status: initialStatus
       },
@@ -152450,6 +152660,8 @@ app.get("/api/chat/conversations", authenticateToken, async (req, res) => {
   try {
     const userId = req.user.id;
     await ensureChatMessagesSchema();
+    await cleanupOldChatMedia().catch(() => {
+    });
     await query("UPDATE core_users SET last_seen_at = CURRENT_TIMESTAMP WHERE id = $1", [userId]).catch(() => {
     });
     await query(
@@ -152472,12 +152684,22 @@ app.get("/api/chat/conversations", authenticateToken, async (req, res) => {
     `, [userId]);
     const partnerIds = partnersRes.rows.map((r5) => String(r5.partner_id)).filter((pid) => pid && pid !== String(userId) && pid !== "support");
     const conversations = [];
+    const formatLastPreview = (lastMsg) => {
+      if (!lastMsg) return "Conversation started";
+      if (lastMsg.deleted_for_everyone) return "This message was deleted";
+      const t = String(lastMsg.message_type || (lastMsg.is_voice ? "voice" : "text")).toLowerCase();
+      if (t === "voice") return "\u{1F3A4} Voice message";
+      if (t === "image") return "\u{1F4F7} Photo";
+      if (t === "video") return "\u{1F3A5} Video";
+      return lastMsg.message || "";
+    };
     for (const pid of partnerIds) {
       if (pid === "support" || pid === String(userId)) continue;
       const lastMsgRes = await query(`
-        SELECT message, is_voice, created_at, sender_id
+        SELECT message, is_voice, voice_duration, message_type, media_url, media_deleted, deleted_for_everyone, created_at, sender_id
         FROM chat_direct_messages
-        WHERE (sender_id = $1 AND recipient_id = $2) OR (sender_id = $2 AND recipient_id = $1)
+        WHERE ((sender_id = $1 AND recipient_id = $2 AND COALESCE(deleted_for_sender, false) = false)
+            OR (sender_id = $2 AND recipient_id = $1 AND COALESCE(deleted_for_recipient, false) = false))
         ORDER BY created_at DESC
         LIMIT 1
       `, [userId, pid]);
@@ -152505,7 +152727,7 @@ app.get("/api/chat/conversations", authenticateToken, async (req, res) => {
           partnerCity: kunda.city || "Kigali, Rwanda",
           tag: u.channel_name ? "Subscribed Creator" : "Member",
           unreadCount,
-          lastMessage: lastMsg ? lastMsg.is_voice ? "\u{1F3A4} Voice message" : lastMsg.message : "Conversation started",
+          lastMessage: formatLastPreview(lastMsg),
           lastMessageTime: lastMsg ? formatRwandaTime(lastMsg.created_at) : "Today",
           verified: true,
           online: Boolean(isOnline),
@@ -152521,7 +152743,7 @@ app.get("/api/chat/conversations", authenticateToken, async (req, res) => {
           partnerCity: "Rwanda",
           tag: "Member",
           unreadCount,
-          lastMessage: lastMsg ? lastMsg.is_voice ? "\u{1F3A4} Voice message" : lastMsg.message : "Conversation started",
+          lastMessage: formatLastPreview(lastMsg),
           lastMessageTime: lastMsg ? formatRwandaTime(lastMsg.created_at) : "Today",
           verified: false,
           online: false,
@@ -152563,6 +152785,8 @@ app.get("/api/chat/messages/:partnerId", authenticateToken, async (req, res) => 
       });
     }
     await ensureChatMessagesSchema();
+    await cleanupOldChatMedia().catch(() => {
+    });
     await query(
       `UPDATE chat_direct_messages 
        SET status = 'read', read_at = CURRENT_TIMESTAMP 
@@ -152571,26 +152795,138 @@ app.get("/api/chat/messages/:partnerId", authenticateToken, async (req, res) => 
     ).catch(() => {
     });
     const rows = await query(`
-      SELECT id, sender_id, recipient_id, message, is_voice, voice_duration, is_paid, COALESCE(status, 'sent') as status, created_at
+      SELECT id, sender_id, recipient_id, message, is_voice, voice_duration, is_paid, COALESCE(status, 'sent') as status, created_at,
+             message_type, media_url, media_mime, media_size, is_edited, edited_at,
+             deleted_for_everyone, deleted_at, media_deleted
       FROM chat_direct_messages
-      WHERE (sender_id = $1 AND recipient_id = $2) OR (sender_id = $2 AND recipient_id = $1)
+      WHERE ((sender_id = $1 AND recipient_id = $2) OR (sender_id = $2 AND recipient_id = $1))
+        AND NOT (sender_id = $1 AND COALESCE(deleted_for_sender, false) = true)
+        AND NOT (recipient_id = $1 AND COALESCE(deleted_for_recipient, false) = true)
       ORDER BY created_at ASC
-      LIMIT 150
+      LIMIT 200
     `, [userId, partnerId]);
-    const messages = rows.rows.map((r5) => ({
-      id: r5.id,
-      sender: String(r5.sender_id) === String(userId) ? "me" : "them",
-      text: r5.message,
-      time: formatRwandaTime(r5.created_at),
-      isVoice: Boolean(r5.is_voice),
-      voiceDuration: r5.voice_duration || void 0,
-      isPaid: Boolean(r5.is_paid),
-      status: r5.status || "delivered"
-    }));
+    const messages = rows.rows.map((r5) => {
+      const deletedEveryone = Boolean(r5.deleted_for_everyone);
+      const type = String(r5.message_type || (r5.is_voice ? "voice" : "text")).toLowerCase();
+      const legacyVoiceUrl = type === "voice" && typeof r5.message === "string" && (r5.message.startsWith("/api/media/") || r5.message.startsWith("/uploads/") || r5.message.startsWith("http")) ? r5.message : void 0;
+      const mediaDeleted = Boolean(r5.media_deleted) || deletedEveryone;
+      const mediaUrl = !mediaDeleted ? r5.media_url || legacyVoiceUrl || void 0 : void 0;
+      return {
+        id: r5.id,
+        sender: String(r5.sender_id) === String(userId) ? "me" : "them",
+        text: deletedEveryone ? "" : type === "voice" && legacyVoiceUrl ? "Voice message" : r5.message || "",
+        time: formatRwandaTime(r5.created_at),
+        isVoice: type === "voice",
+        voiceDuration: r5.voice_duration || void 0,
+        voiceUrl: type === "voice" ? mediaUrl : void 0,
+        messageType: type,
+        mediaUrl,
+        mediaMime: r5.media_mime || void 0,
+        mediaSize: Number(r5.media_size || 0) || void 0,
+        mediaDeleted,
+        deletedForEveryone: deletedEveryone,
+        isEdited: Boolean(r5.is_edited),
+        editedAt: r5.edited_at || void 0,
+        isPaid: Boolean(r5.is_paid),
+        status: r5.status || "delivered"
+      };
+    });
     return res.json({ success: true, messages });
   } catch (err) {
     console.error("Chat history fetch notice:", err?.message || err);
     return res.json({ success: true, messages: [] });
+  }
+});
+app.patch("/api/chat/messages/:id/edit", authenticateToken, async (req, res) => {
+  try {
+    const userId = String(req.user.id);
+    const id = String(req.params.id);
+    const newText = String(req.body?.message || "").trim();
+    if (!newText) return res.status(400).json({ error: "Message text is required." });
+    if (newText.length > 4e3) return res.status(400).json({ error: "Message is too long." });
+    await ensureChatMessagesSchema();
+    const msgRes = await query("SELECT * FROM chat_direct_messages WHERE id = $1 LIMIT 1", [id]);
+    if (!msgRes.rowCount) return res.status(404).json({ error: "Message not found." });
+    const msg = msgRes.rows[0];
+    const isSender = String(msg.sender_id) === userId;
+    const role = String(req.user?.role || "").toLowerCase();
+    const isAdminUser = role === "admin" || role === "superadmin";
+    if (!isSender && isAdminUser) {
+      return res.status(403).json({ error: "Admin accounts cannot edit or delete messages sent to them." });
+    }
+    if (!isSender) {
+      return res.status(403).json({ error: "You can only edit your own sent messages." });
+    }
+    if (msg.deleted_for_everyone) {
+      return res.status(400).json({ error: "Deleted messages cannot be edited." });
+    }
+    const isVoiceMsg = Boolean(msg.is_voice) || String(msg.message_type || "").toLowerCase() === "voice";
+    if (isVoiceMsg) {
+      return res.status(400).json({ error: "Voice notes cannot be edited." });
+    }
+    const moderation = checkContactModeration(newText);
+    if (moderation.isViolation) {
+      return res.status(400).json({ error: moderation.reason || "Message violates platform moderation rules." });
+    }
+    const updated = await query(
+      `UPDATE chat_direct_messages SET message = $1, is_edited = true, edited_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *`,
+      [newText, id]
+    );
+    return res.json({
+      success: true,
+      message: {
+        id: updated.rows[0].id,
+        text: newText,
+        isEdited: true,
+        editedAt: updated.rows[0].edited_at
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Failed to edit message." });
+  }
+});
+app.post("/api/chat/messages/:id/delete", authenticateToken, async (req, res) => {
+  try {
+    const userId = String(req.user.id);
+    const id = String(req.params.id);
+    const scope = String(req.body?.scope || "me").toLowerCase() === "everyone" ? "everyone" : "me";
+    await ensureChatMessagesSchema();
+    const msgRes = await query("SELECT * FROM chat_direct_messages WHERE id = $1 LIMIT 1", [id]);
+    if (!msgRes.rowCount) return res.status(404).json({ error: "Message not found." });
+    const msg = msgRes.rows[0];
+    const isSender = String(msg.sender_id) === userId;
+    const isRecipient = String(msg.recipient_id) === userId;
+    if (!isSender && !isRecipient) {
+      return res.status(403).json({ error: "You cannot delete this message." });
+    }
+    const role = String(req.user?.role || "").toLowerCase();
+    const isAdminUser = role === "admin" || role === "superadmin";
+    if (!isSender && isAdminUser) {
+      return res.status(403).json({ error: "Admin accounts cannot edit or delete messages sent to them." });
+    }
+    if (scope === "everyone") {
+      if (!isSender) {
+        return res.status(403).json({ error: "Only the sender can delete a message for everyone." });
+      }
+      const legacyVoiceUrl = msg.is_voice && typeof msg.message === "string" && (msg.message.startsWith("/api/media/") || msg.message.startsWith("/uploads/") || msg.message.startsWith("http")) ? msg.message : null;
+      await deleteChatMediaFile(msg.media_url || legacyVoiceUrl);
+      await query(
+        `UPDATE chat_direct_messages
+         SET deleted_for_everyone = true, deleted_at = CURRENT_TIMESTAMP, message = '',
+             media_url = NULL, media_deleted = true, media_deleted_at = CURRENT_TIMESTAMP
+         WHERE id = $1`,
+        [id]
+      );
+      return res.json({ success: true, scope: "everyone" });
+    }
+    if (isSender) {
+      await query("UPDATE chat_direct_messages SET deleted_for_sender = true WHERE id = $1", [id]);
+    } else {
+      await query("UPDATE chat_direct_messages SET deleted_for_recipient = true WHERE id = $1", [id]);
+    }
+    return res.json({ success: true, scope: "me" });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Failed to delete message." });
   }
 });
 app.get("/api/chat/groups", authenticateToken, async (req, res) => {
