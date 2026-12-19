@@ -18,6 +18,7 @@ import {
   Globe,
   ArrowRight,
   CheckCircle,
+  CheckCircle2,
   AlertCircle,
   Sparkles,
   ShieldCheck,
