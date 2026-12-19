@@ -139,6 +139,10 @@ export const AdminUserDetailModal: React.FC<AdminUserDetailModalProps> = ({
   const [emailSubject, setEmailSubject] = useState('');
   const [emailBody, setEmailBody] = useState('');
   const [sendingEmail, setSendingEmail] = useState(false);
+  const [sendingResetEmail, setSendingResetEmail] = useState(false);
+  const [showManualReset, setShowManualReset] = useState(false);
+  const [manualPassword, setManualPassword] = useState('');
+  const [resettingPassword, setResettingPassword] = useState(false);
 
   useEffect(() => {
     if (autoOpenEmail && data?.user) {
@@ -177,6 +181,56 @@ export const AdminUserDetailModal: React.FC<AdminUserDetailModalProps> = ({
       setError(err.message || 'Failed to send email.');
     } finally {
       setSendingEmail(false);
+    }
+  };
+
+  const handleSendPasswordResetEmail = async () => {
+    setSendingResetEmail(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const token = getAuthToken();
+      const res = await fetch(`/api/admin/users/${userId}/send-password-reset`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        }
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(resData.error || 'Failed to send password reset email.');
+      setSuccess(resData.message || 'Password reset email sent.');
+    } catch (err: any) {
+      setError(err.message || 'Failed to send password reset email.');
+    } finally {
+      setSendingResetEmail(false);
+    }
+  };
+
+  const handleManualResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResettingPassword(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const token = getAuthToken();
+      const res = await fetch(`/api/admin/users/${userId}/reset-password`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ newPassword: manualPassword.trim() || undefined })
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(resData.error || 'Failed to reset password.');
+      setSuccess(resData.message || 'Password reset successfully.');
+      setManualPassword('');
+      setShowManualReset(false);
+    } catch (err: any) {
+      setError(err.message || 'Failed to reset password.');
+    } finally {
+      setResettingPassword(false);
     }
   };
 
@@ -405,6 +459,28 @@ export const AdminUserDetailModal: React.FC<AdminUserDetailModalProps> = ({
               <span>Email User</span>
             </button>
           )}
+          {data?.user?.email && (
+            <button
+              onClick={handleSendPasswordResetEmail}
+              disabled={sendingResetEmail}
+              className="px-3.5 py-2 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 text-xs font-bold border border-amber-500/30 transition flex items-center gap-1.5 disabled:opacity-50"
+              title={`Send password reset code to ${data.user.email}`}
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>{sendingResetEmail ? 'Sending...' : 'Send Reset Email'}</span>
+            </button>
+          )}
+          <button
+            onClick={() => {
+              setManualPassword('');
+              setShowManualReset(true);
+            }}
+            className="px-3.5 py-2 rounded-xl bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 text-xs font-bold border border-purple-500/30 transition flex items-center gap-1.5"
+            title="Manually reset this user's password"
+          >
+            <Edit2 className="w-3.5 h-3.5" />
+            <span>Reset Password</span>
+          </button>
           <button
             onClick={fetchUserDetails}
             disabled={loading}
@@ -968,6 +1044,63 @@ export const AdminUserDetailModal: React.FC<AdminUserDetailModalProps> = ({
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>{sendingEmail ? 'Sending...' : 'Send HTML Email'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showManualReset && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div className="w-full max-w-md bg-[#101726] border border-slate-800 rounded-3xl p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Edit2 className="w-5 h-5 text-purple-400" />
+                <h3 className="font-black text-sm text-white">Manual Password Reset</h3>
+              </div>
+              <button
+                onClick={() => setShowManualReset(false)}
+                className="p-1.5 rounded-xl bg-slate-800 text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-[11px] text-slate-400">
+              User: <span className="text-slate-200 font-bold">{data?.user?.name || 'User'}</span>{' '}
+              <span className="font-mono">({data?.user?.email || userId})</span>
+            </div>
+            <form onSubmit={handleManualResetPassword} className="space-y-3 text-xs">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                  New Password (leave blank to auto-generate temporary password)
+                </label>
+                <input
+                  type="text"
+                  value={manualPassword}
+                  onChange={(e) => setManualPassword(e.target.value)}
+                  placeholder="Enter new password or leave blank"
+                  className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono outline-none focus:border-purple-500"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Minimum 6 characters. The user will be notified in-app; if generated, the temporary password is shown after reset and emailed to the user.
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowManualReset(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={resettingPassword}
+                  className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{resettingPassword ? 'Resetting...' : 'Reset Password'}</span>
                 </button>
               </div>
             </form>

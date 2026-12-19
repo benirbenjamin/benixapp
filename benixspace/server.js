@@ -150932,6 +150932,62 @@ app.post("/api/auth/profile-photo", authenticateToken, async (req, res) => {
     return res.status(500).json({ error: err.message || "Failed to update profile photo." });
   }
 });
+var passwordResetTablePromise = null;
+async function ensurePasswordResetTable() {
+  if (!passwordResetTablePromise) {
+    passwordResetTablePromise = (async () => {
+      await query(`
+        CREATE TABLE IF NOT EXISTS password_reset_codes (
+          id SERIAL PRIMARY KEY,
+          email VARCHAR(255) NOT NULL,
+          code VARCHAR(10) NOT NULL,
+          expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      await query(`CREATE INDEX IF NOT EXISTS idx_pwd_resets_email ON password_reset_codes (email)`).catch(() => {
+      });
+    })().catch((err) => {
+      passwordResetTablePromise = null;
+      throw err;
+    });
+  }
+  await passwordResetTablePromise;
+}
+async function issuePasswordResetCode(email, name2) {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  await ensurePasswordResetTable();
+  const code = String(Math.floor(1e4 + Math.random() * 9e4));
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1e3);
+  await query("DELETE FROM password_reset_codes WHERE LOWER(email) = LOWER($1)", [cleanEmail]).catch(() => {
+  });
+  await query(
+    "INSERT INTO password_reset_codes (email, code, expires_at) VALUES ($1, $2, $3)",
+    [cleanEmail, code, expiresAt]
+  );
+  let emailSent = false;
+  try {
+    const result = await EmailService.sendEmail({
+      to: cleanEmail,
+      subject: `Your BenixSpace Password Reset Code: ${code}`,
+      html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 32px; background: #0B0E14; color: #FFFFFF; border-radius: 20px; border: 1px solid #1E293B;">
+          <h2 style="color: #38BDF8; font-size: 22px; margin-top: 0; font-weight: 800;">Reset Your BenixSpace Password</h2>
+          <p style="color: #94A3B8; font-size: 14px; line-height: 1.6;">Hello ${String(name2 || "BenixSpace User").replace(/</g, "&lt;").replace(/>/g, "&gt;")},</p>
+          <p style="color: #CBD5E1; font-size: 14px; line-height: 1.6;">Use the 5-digit code below to reset your password. This code is valid for 15 minutes:</p>
+          <div style="text-align: center; margin: 30px 0;">
+            <div style="display: inline-block; padding: 16px 38px; background: linear-gradient(135deg, #0284C7, #4F46E5); color: #ffffff; font-size: 32px; font-weight: 900; letter-spacing: 8px; border-radius: 16px;">${code}</div>
+          </div>
+          <p style="color: #64748B; font-size: 12px; margin-top: 24px;">If you did not request a password reset, please ignore this email or contact support.</p>
+        </div>
+      `
+    });
+    emailSent = Boolean(result?.success);
+  } catch (err) {
+    console.warn("Password reset email dispatch warning:", err?.message);
+  }
+  return { code, expiresAt, emailSent };
+}
 app.post("/api/auth/forgot-password", async (req, res) => {
   try {
     const { email } = req.body;
@@ -150946,29 +151002,15 @@ app.post("/api/auth/forgot-password", async (req, res) => {
     if (userRes.rowCount === 0 && legacyRes.rowCount === 0) {
       return res.status(404).json({ error: "No account registered with this email address." });
     }
-    const verificationCode = String(Math.floor(1e4 + Math.random() * 9e4));
-    await query(`
-      CREATE TABLE IF NOT EXISTS password_reset_codes (
-        id SERIAL PRIMARY KEY,
-        email VARCHAR(255) NOT NULL,
-        code VARCHAR(10) NOT NULL,
-        expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-      );
-      CREATE INDEX IF NOT EXISTS idx_pwd_resets_email ON password_reset_codes (email);
-    `).catch(() => {
-    });
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1e3);
-    await query(
-      `INSERT INTO password_reset_codes (email, code, expires_at) VALUES ($1, $2, $3)`,
-      [cleanEmail, verificationCode, expiresAt]
-    );
+    const accountName = userRes.rows[0]?.name || legacyRes.rows[0]?.name || "BenixSpace User";
+    const issued = await issuePasswordResetCode(cleanEmail, accountName);
     return res.json({
       success: true,
-      message: `A 5-digit verification code has been generated for ${cleanEmail}.`,
-      verificationCode,
-      // Returned for instant UX delivery & in-app verification prompt
-      expiresInMinutes: 15
+      message: `A 5-digit verification code has been sent to ${cleanEmail}.`,
+      emailSent: issued.emailSent,
+      expiresInMinutes: 15,
+      // Expose code only in non-production environments for local/dev UX
+      verificationCode: process.env.NODE_ENV !== "production" ? issued.code : void 0
     });
   } catch (err) {
     return res.status(500).json({ error: err.message || "Failed to generate verification code." });
@@ -150988,6 +151030,7 @@ app.post("/api/auth/reset-password", async (req, res) => {
     if (String(newPassword).length < 6) {
       return res.status(400).json({ error: "New password must be at least 6 characters long." });
     }
+    await ensurePasswordResetTable();
     const codeRes = await query(
       `SELECT id, email, code, expires_at 
        FROM password_reset_codes 
@@ -160907,6 +160950,98 @@ app.post("/api/admin/users/:id/email", authenticateToken, requireAdminRole, asyn
     });
   } catch (err) {
     return res.status(500).json({ error: err.message || "Failed to send email." });
+  }
+});
+app.post("/api/admin/users/:id/send-password-reset", authenticateToken, requireAdminRole, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const userRes = await query("SELECT id, email, name FROM core_users WHERE id = $1", [id]);
+    if (userRes.rowCount === 0) {
+      return res.status(404).json({ error: "User not found." });
+    }
+    const user = userRes.rows[0];
+    if (!user.email) {
+      return res.status(400).json({ error: "This user has no email address on file." });
+    }
+    const issued = await issuePasswordResetCode(user.email, user.name);
+    createNotification({
+      userId: String(user.id),
+      title: "\u{1F510} Password Reset Code Sent",
+      message: "An administrator sent a password reset code to your email address.",
+      type: "password_reset",
+      actionUrl: "/",
+      metadata: { requestedByAdmin: true }
+    }).catch(() => {
+    });
+    return res.json({
+      success: true,
+      message: issued.emailSent ? `A password reset code has been emailed to ${user.email}.` : `Reset code generated for ${user.email}. Email delivery may be delayed.`,
+      emailSent: issued.emailSent,
+      expiresInMinutes: 15
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Failed to send password reset email." });
+  }
+});
+app.post("/api/admin/users/:id/reset-password", authenticateToken, requireAdminRole, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { newPassword } = req.body || {};
+    const userRes = await query("SELECT id, email, name FROM core_users WHERE id = $1", [id]);
+    if (userRes.rowCount === 0) {
+      return res.status(404).json({ error: "User not found." });
+    }
+    const user = userRes.rows[0];
+    let passwordToSet = String(newPassword || "").trim();
+    let generated = false;
+    if (passwordToSet) {
+      if (passwordToSet.length < 6) {
+        return res.status(400).json({ error: "New password must be at least 6 characters long." });
+      }
+    } else {
+      passwordToSet = "BX" + crypto22.randomBytes(4).toString("hex").toUpperCase();
+      generated = true;
+    }
+    const salt = await bcryptjs_default.genSalt(10);
+    const passwordHash = await bcryptjs_default.hash(passwordToSet, salt);
+    await query("UPDATE core_users SET password_hash = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2", [passwordHash, user.id]);
+    if (user.email) {
+      await query("UPDATE users SET password_hash = $1, updated_at = CURRENT_TIMESTAMP WHERE LOWER(email) = LOWER($2)", [passwordHash, user.email]).catch(() => {
+      });
+      await query("DELETE FROM password_reset_codes WHERE LOWER(email) = LOWER($1)", [user.email]).catch(() => {
+      });
+    }
+    createNotification({
+      userId: String(user.id),
+      title: "\u{1F510} Your Password Was Reset",
+      message: "Your password was reset by an administrator. Please log in with your new password.",
+      type: "password_reset",
+      actionUrl: "/dashboard",
+      metadata: { resetByAdmin: true }
+    }).catch(() => {
+    });
+    if (user.email) {
+      EmailService.sendEmail({
+        to: user.email,
+        subject: "Your BenixSpace Password Was Reset",
+        html: `
+          <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 32px; background: #0B0E14; color: #FFFFFF; border-radius: 20px; border: 1px solid #1E293B;">
+            <h2 style="color: #38BDF8; font-size: 22px; margin-top: 0; font-weight: 800;">Password Reset by Administrator</h2>
+            <p style="color: #CBD5E1; font-size: 14px; line-height: 1.6;">Hello ${String(user.name || "BenixSpace User").replace(/</g, "&lt;").replace(/>/g, "&gt;")},</p>
+            <p style="color: #CBD5E1; font-size: 14px; line-height: 1.6;">Your BenixSpace account password has been manually reset by an administrator.</p>
+            ${generated ? `<div style="text-align:center;margin:26px 0;"><div style="display:inline-block;padding:14px 26px;background:linear-gradient(135deg,#0284C7,#4F46E5);color:#fff;font-size:20px;font-weight:900;letter-spacing:2px;border-radius:14px;font-family:monospace;">${passwordToSet}</div></div><p style="color:#94A3B8;font-size:13px;">Please sign in with this temporary password and change it from your dashboard security settings.</p>` : '<p style="color:#94A3B8;font-size:13px;">Please use the new password provided by the administrator to sign in.</p>'}
+          </div>
+        `
+      }).catch(() => {
+      });
+    }
+    return res.json({
+      success: true,
+      message: generated ? `Password reset successfully. Temporary password: ${passwordToSet}` : "Password reset successfully.",
+      temporaryPassword: generated ? passwordToSet : void 0
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Failed to reset password." });
   }
 });
 app.post("/api/admin/transactions/:id/reject", authenticateToken, requireAdminRole, async (req, res) => {
