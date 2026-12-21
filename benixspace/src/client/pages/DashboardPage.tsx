@@ -42,7 +42,9 @@ import {
   Eye,
   Save,
   X,
-  Clock
+  Clock,
+  Heart,
+  Star
 } from 'lucide-react';
 
 export const DashboardPage: React.FC = () => {
@@ -366,6 +368,7 @@ export const DashboardPage: React.FC = () => {
 
   // Social Media Boost Storefront States
   const [smmServices, setSmmServices] = useState<any[]>([]);
+  const [smmFavorites, setSmmFavorites] = useState<number[]>([]);
   const [smmLoading, setSmmLoading] = useState(false);
   const [smmPlatform, setSmmPlatform] = useState('all');
   const [smmSubcategory, setSmmSubcategory] = useState('all');
@@ -390,16 +393,22 @@ export const DashboardPage: React.FC = () => {
     ];
   }, [smmServices]);
 
+  const matchesSmmPlatformFilter = (s: any) => {
+    if (smmPlatform === '__favorites__') return smmFavorites.includes(Number(s.service_id));
+    if (smmPlatform === '__recommended__') return Boolean(s.is_recommended);
+    return smmPlatform === 'all' || (s.platform || 'Other Services') === smmPlatform;
+  };
+
   const smmSubcategoryList = useMemo(() => {
     const list = smmServices
-      .filter((s) => smmPlatform === 'all' || (s.platform || 'Other Services') === smmPlatform)
+      .filter((s) => matchesSmmPlatformFilter(s))
       .map((s) => s.subcategory || s.category);
     return Array.from(new Set(list)).filter(Boolean).sort();
-  }, [smmServices, smmPlatform]);
+  }, [smmServices, smmPlatform, smmFavorites]);
 
   const filteredStorefrontServices = useMemo(() => {
     return smmServices
-      .filter((s) => smmPlatform === 'all' || (s.platform || 'Other Services') === smmPlatform)
+      .filter((s) => matchesSmmPlatformFilter(s))
       .filter((s) => smmSubcategory === 'all' || (s.subcategory || s.category) === smmSubcategory)
       .filter((s) => {
         if (!smmSearch) return true;
@@ -408,10 +417,11 @@ export const DashboardPage: React.FC = () => {
           (s.name || '').toLowerCase().includes(q) ||
           (s.subcategory || '').toLowerCase().includes(q) ||
           (s.category || '').toLowerCase().includes(q) ||
-          (s.platform || '').toLowerCase().includes(q)
+          (s.platform || '').toLowerCase().includes(q) ||
+          String(s.service_id || '').includes(q)
         );
       });
-  }, [smmServices, smmPlatform, smmSubcategory, smmSearch]);
+  }, [smmServices, smmPlatform, smmFavorites, smmSubcategory, smmSearch]);
 
   const loadSmmServices = async () => {
     try {
@@ -429,6 +439,44 @@ export const DashboardPage: React.FC = () => {
       console.warn('Failed to load SMM services:', e);
     } finally {
       setSmmLoading(false);
+    }
+  };
+
+  const loadSmmFavorites = async () => {
+    const authToken = token || localStorage.getItem('token') || localStorage.getItem('benix_auth_token');
+    if (!authToken) {
+      setSmmFavorites([]);
+      return;
+    }
+    try {
+      const res = await fetch('/api/smm/favorites', {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      const data = await res.json();
+      if (data.success && Array.isArray(data.favoriteServiceIds)) {
+        setSmmFavorites(data.favoriteServiceIds.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n)));
+      }
+    } catch {}
+  };
+
+  const toggleSmmFavorite = async (serviceId: number, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const authToken = token || localStorage.getItem('token') || localStorage.getItem('benix_auth_token');
+    if (!authToken) {
+      alert('Please sign in to save favorite services.');
+      return;
+    }
+    try {
+      const res = await fetch(`/api/smm/favorites/${serviceId}/toggle`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      const data = await res.json();
+      if (data.success && Array.isArray(data.favoriteServiceIds)) {
+        setSmmFavorites(data.favoriteServiceIds.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n)));
+      }
+    } catch {
+      alert('Could not update favorite service. Please try again.');
     }
   };
 
@@ -468,6 +516,7 @@ export const DashboardPage: React.FC = () => {
   useEffect(() => {
     if (activeTab === 'smm') {
       loadSmmServices();
+      loadSmmFavorites();
       loadMyBoostOrders();
       loadSmmBalanceIfAdmin();
     }
@@ -1246,6 +1295,44 @@ export const DashboardPage: React.FC = () => {
                     >
                       All Platforms ({smmServices.length})
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSmmPlatform('__favorites__');
+                        setSmmSubcategory('all');
+                        setSmmStoreLimit(30);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition-all flex items-center gap-1.5 ${
+                        smmPlatform === '__favorites__'
+                          ? 'bg-rose-500 text-white shadow-md font-black'
+                          : 'bg-[#162032] text-rose-300 hover:bg-slate-800 hover:text-white border border-rose-500/30'
+                      }`}
+                    >
+                      <Heart className={`w-3.5 h-3.5 ${smmPlatform === '__favorites__' ? 'fill-current' : ''}`} />
+                      <span>Favorites</span>
+                      <span className={`text-[10px] px-1.5 rounded-full ${smmPlatform === '__favorites__' ? 'bg-black/20' : 'bg-slate-800 text-slate-400'}`}>
+                        {smmServices.filter((s) => smmFavorites.includes(Number(s.service_id))).length}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSmmPlatform('__recommended__');
+                        setSmmSubcategory('all');
+                        setSmmStoreLimit(30);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition-all flex items-center gap-1.5 ${
+                        smmPlatform === '__recommended__'
+                          ? 'bg-emerald-500 text-slate-950 shadow-md font-black'
+                          : 'bg-[#162032] text-emerald-300 hover:bg-slate-800 hover:text-white border border-emerald-500/30'
+                      }`}
+                    >
+                      <Star className={`w-3.5 h-3.5 ${smmPlatform === '__recommended__' ? 'fill-current' : ''}`} />
+                      <span>Recommended</span>
+                      <span className={`text-[10px] px-1.5 rounded-full ${smmPlatform === '__recommended__' ? 'bg-black/20' : 'bg-slate-800 text-slate-400'}`}>
+                        {smmServices.filter((s) => s.is_recommended).length}
+                      </span>
+                    </button>
                     {smmPlatformList.map((plat) => {
                       const count = smmServices.filter((s) => (s.platform || 'Other Services') === plat).length;
                       const isActive = smmPlatform === plat;
@@ -1303,12 +1390,18 @@ export const DashboardPage: React.FC = () => {
                     className="w-full sm:flex-1 px-4 py-2 rounded-2xl bg-[#162032] border border-slate-800 text-white text-xs focus:outline-none focus:border-amber-500 truncate"
                   >
                     <option value="all">
-                      {smmPlatform === 'all' ? 'All Subcategories' : `All ${smmPlatform} Subcategories`} ({filteredStorefrontServices.length})
+                      {smmPlatform === '__favorites__'
+                        ? 'All Favorites Subcategories'
+                        : smmPlatform === '__recommended__'
+                        ? 'All Recommended Subcategories'
+                        : smmPlatform === 'all'
+                        ? 'All Subcategories'
+                        : `All ${smmPlatform} Subcategories`} ({filteredStorefrontServices.length})
                     </option>
                     {smmSubcategoryList.map((subcat) => {
                       const count = smmServices.filter(
                         (s) =>
-                          (smmPlatform === 'all' || (s.platform || 'Other Services') === smmPlatform) &&
+                          matchesSmmPlatformFilter(s) &&
                           (s.subcategory || s.category) === subcat
                       ).length;
                       return (
@@ -1332,6 +1425,7 @@ export const DashboardPage: React.FC = () => {
                     <>
                       {filteredStorefrontServices.slice(0, smmStoreLimit).map((svc) => {
                         const isSelected = selectedService?.id === svc.id;
+                        const isFavorite = smmFavorites.includes(Number(svc.service_id));
                         return (
                           <div
                             key={svc.id}
@@ -1347,8 +1441,13 @@ export const DashboardPage: React.FC = () => {
                                 : 'bg-[#162032]/60 hover:bg-[#162032] border-slate-800/80 hover:border-slate-700'
                             }`}
                           >
-                            <div className="space-y-1 min-w-0">
+                            <div className="space-y-1 min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 flex-wrap">
+                                {svc.is_recommended && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-[9px] font-black text-emerald-300 border border-emerald-500/40 flex items-center gap-0.5">
+                                    <Star className="w-2.5 h-2.5 fill-current" /> Recommended
+                                  </span>
+                                )}
                                 {svc.platform && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-blue-500/15 text-[9px] font-bold text-blue-400 border border-blue-500/30">
                                     {svc.platform}
@@ -1362,6 +1461,9 @@ export const DashboardPage: React.FC = () => {
                                     ♻️ Auto-Refill
                                   </span>
                                 )}
+                                <span className="px-2 py-0.5 rounded-full bg-slate-900 text-[9px] font-mono font-bold text-slate-300 border border-slate-700">
+                                  ID: {svc.service_id}
+                                </span>
                               </div>
                               <h4 className="text-xs font-bold text-white truncate" title={svc.name}>
                                 {svc.name}
@@ -1371,11 +1473,25 @@ export const DashboardPage: React.FC = () => {
                               </p>
                             </div>
 
-                            <div className="text-right shrink-0">
-                              <span className="text-sm font-black text-emerald-400 block font-mono">
-                                {formatAmount(svc.rate_rwf)}
-                              </span>
-                              <span className="text-[9px] text-slate-400 uppercase font-bold">per 1,000 units</span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => toggleSmmFavorite(Number(svc.service_id), e)}
+                                className={`p-2 rounded-xl border transition-all active:scale-95 ${
+                                  isFavorite
+                                    ? 'bg-rose-500/20 border-rose-500/50 text-rose-400'
+                                    : 'bg-[#0B0E14] border-slate-700 text-slate-400 hover:text-rose-400 hover:border-rose-500/40'
+                                }`}
+                                title={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+                              >
+                                <Heart className={`w-4 h-4 ${isFavorite ? 'fill-current' : ''}`} />
+                              </button>
+                              <div className="text-right">
+                                <span className="text-sm font-black text-emerald-400 block font-mono">
+                                  {formatAmount(svc.rate_rwf)}
+                                </span>
+                                <span className="text-[9px] text-slate-400 uppercase font-bold">per 1,000 units</span>
+                              </div>
                             </div>
                           </div>
                         );
@@ -1405,6 +1521,16 @@ export const DashboardPage: React.FC = () => {
                     <h3 className="text-base font-black text-white mt-0.5 truncate">
                       {selectedService?.name || 'Select a service'}
                     </h3>
+                    {selectedService && (
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                        <span className="text-[10px] font-mono font-bold text-slate-400">Service ID: {selectedService.service_id}</span>
+                        {selectedService.is_recommended && (
+                          <span className="text-[9px] px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-black flex items-center gap-0.5">
+                            <Star className="w-2.5 h-2.5 fill-current" /> Recommended
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {boostOrderSuccess && (

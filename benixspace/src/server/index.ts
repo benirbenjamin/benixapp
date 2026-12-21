@@ -8477,6 +8477,34 @@ app.post('/api/smm/sync', authenticateToken, requireAdminRole, async (req: Authe
   return res.json(result);
 });
 
+app.post('/api/smm/services/:id/recommended', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
+  try {
+    const service = await SmmService.toggleRecommended(String(req.params.id), req.body?.is_recommended);
+    if (!service) return res.status(404).json({ success: false, error: 'Service not found.' });
+    return res.json({ success: true, service });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/smm/favorites', authenticateToken, async (req: AuthenticatedRequest, res) => {
+  try {
+    const favoriteServiceIds = await SmmService.getFavorites(req.user!.id);
+    return res.json({ success: true, favoriteServiceIds });
+  } catch (err: any) {
+    return res.json({ success: true, favoriteServiceIds: [] });
+  }
+});
+
+app.post('/api/smm/favorites/:serviceId/toggle', authenticateToken, async (req: AuthenticatedRequest, res) => {
+  try {
+    const result = await SmmService.toggleFavorite(req.user!.id, Number(req.params.serviceId));
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 app.post('/api/smm/services/:id/toggle', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
   try {
     const service = await SmmService.toggleService(String(req.params.id), req.body.is_enabled);

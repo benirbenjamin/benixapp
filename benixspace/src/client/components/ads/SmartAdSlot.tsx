@@ -347,27 +347,33 @@ export const SmartAdSlot: React.FC<SmartAdSlotProps> = ({
       .catch(() => {});
   }, [kind, customAd?.id]);
 
-  const handleCustomClick = async () => {
+  const handleCustomClick = () => {
     if (!customAd) return;
-    try {
-      const res = await fetch('/api/ads/track-click', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ adId: customAd.id })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (data?.paused) {
-        removeAdFromCache(customAd.id);
-        setCustomAd(null);
-        setCycle((c) => c + 1);
-      }
-    } catch {
-      // ignore tracking failures
+    // Open the target synchronously inside the click gesture so popup blockers allow a new tab.
+    const rawTarget = String(customAd.targetUrl || '').trim();
+    const targetUrl = rawTarget
+      ? /^https?:\/\//i.test(rawTarget) || rawTarget.startsWith('/')
+        ? rawTarget
+        : `https://${rawTarget}`
+      : '';
+    if (targetUrl) {
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
     }
     sendArticleAdReward('click', 'custom');
-    if (customAd.targetUrl) {
-      window.open(customAd.targetUrl, '_blank', 'noopener,noreferrer');
-    }
+    fetch('/api/ads/track-click', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ adId: customAd.id })
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.paused) {
+          removeAdFromCache(customAd.id);
+          setCustomAd(null);
+          setCycle((c) => c + 1);
+        }
+      })
+      .catch(() => {});
   };
 
   const isLight = theme === 'light';

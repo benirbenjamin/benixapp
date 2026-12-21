@@ -254,7 +254,10 @@ export const SidebarRecommendationsMixedAds: React.FC<Props> = ({
 
               {/* Seamless Mixed Custom Sponsored Ad Slot */}
               {shouldShowAd && matchingAd && (
-                <div className="p-3.5 rounded-2xl bg-gradient-to-br from-indigo-950/40 via-slate-900 to-[#121824] border border-indigo-500/30 text-white shadow-md space-y-2">
+                <div
+                  onClick={() => handleAdClick(matchingAd)}
+                  className="p-3.5 rounded-2xl bg-gradient-to-br from-indigo-950/40 via-slate-900 to-[#121824] border border-indigo-500/30 text-white shadow-md space-y-2 cursor-pointer hover:border-indigo-400/60 transition-all"
+                >
                   <div className="flex items-center justify-between text-[10px]">
                     <span className="font-bold text-amber-400 flex items-center gap-1 uppercase tracking-wider">
                       <ShieldCheck className="w-3 h-3 text-amber-400" /> Sponsored
@@ -275,7 +278,10 @@ export const SidebarRecommendationsMixedAds: React.FC<Props> = ({
                   </div>
 
                   <button
-                    onClick={() => handleAdClick(matchingAd)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleAdClick(matchingAd);
+                    }}
                     className="w-full py-1.5 rounded-xl bg-blue-600/80 hover:bg-blue-600 text-white font-extrabold text-[11px] flex items-center justify-center gap-1 shadow-sm transition-all"
                   >
                     <span>Visit Sponsor</span>

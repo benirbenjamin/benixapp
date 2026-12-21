@@ -16,7 +16,7 @@ import {
   Settings, Save, Zap, CheckSquare, Search, CheckCircle2, AlertCircle, Building2, User, Mail, Phone,
   MapPin, ShieldCheck, Tv, Radio, Heart, Music, ShoppingBag, Dices, Calculator,
   Database, Send, Upload, Image, HardDrive, DollarSign, Globe, ExternalLink,
-  Layers, RefreshCw, Eye, Sparkles, Check, Film, Plus, Trash2, X, FileText, Users, CreditCard, Edit
+  Layers, RefreshCw, Eye, Sparkles, Check, Film, Plus, Trash2, X, FileText, Users, CreditCard, Edit, Star
 } from 'lucide-react';
 
 export const AdminSettingsPage: React.FC = () => {
@@ -298,6 +298,29 @@ export const AdminSettingsPage: React.FC = () => {
       }
     } catch (e) {
       console.warn('Failed to toggle service:', e);
+    }
+  };
+
+  const handleToggleSmmRecommended = async (svc: any) => {
+    const token = getAuthToken();
+    if (!token) return;
+    const nextRecommended = !svc.is_recommended;
+    try {
+      const res = await fetch(`/api/smm/services/${svc.id}/recommended`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ is_recommended: nextRecommended })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setSmmServices((prev) => prev.map((s) => s.id === svc.id ? { ...s, is_recommended: nextRecommended } : s));
+        setSuccess(nextRecommended ? `"${svc.name}" is now recommended and shown in the Recommended category.` : `"${svc.name}" removed from Recommended.`);
+        setTimeout(() => setSuccess(''), 3500);
+      } else {
+        setError(data.error || 'Failed to update recommended service.');
+      }
+    } catch (e: any) {
+      setError(e.message || 'Failed to update recommended service.');
     }
   };
 
@@ -2106,18 +2129,19 @@ export const AdminSettingsPage: React.FC = () => {
                     <thead className="bg-[#1A2234] text-[10px] text-slate-400 uppercase tracking-wider sticky top-0 z-10">
                       <tr>
                         <th className="p-3 w-12 text-center">Show</th>
-                        <th className="p-3 w-16">ID</th>
+                        <th className="p-3 w-20">Service ID</th>
                         <th className="p-3">Service Name</th>
                         <th className="p-3">Platform & Category</th>
                         <th className="p-3">Base USD</th>
                         <th className="p-3">Customer RWF</th>
                         <th className="p-3">Min / Max</th>
+                        <th className="p-3 text-center">Recommended</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60">
                       {filteredSmmServices.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="p-8 text-center text-slate-500 text-xs">
+                          <td colSpan={8} className="p-8 text-center text-slate-500 text-xs">
                             No services match your current filter or search criteria.
                           </td>
                         </tr>
@@ -2141,10 +2165,15 @@ export const AdminSettingsPage: React.FC = () => {
                                   className="w-4 h-4 rounded text-blue-600 bg-slate-900 border-slate-700 cursor-pointer"
                                 />
                               </td>
-                              <td className="p-3 font-mono text-[11px] text-slate-400">{svc.service_id}</td>
+                              <td className="p-3 font-mono text-[11px] text-slate-300">{svc.service_id}</td>
                               <td className="p-3 font-bold text-white max-w-xs truncate" title={svc.name}>
                                 <div className="flex items-center gap-1.5">
                                   <span>{svc.name}</span>
+                                  {svc.is_recommended && (
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-0.5 shrink-0">
+                                      <Star className="w-2.5 h-2.5 fill-current" /> Recommended
+                                    </span>
+                                  )}
                                   {isChanged && (
                                     <span className="text-[9px] px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
                                       Pending
@@ -2170,6 +2199,21 @@ export const AdminSettingsPage: React.FC = () => {
                               </td>
                               <td className="p-3 text-[11px] text-slate-400">
                                 {svc.min_quantity?.toLocaleString()} - {svc.max_quantity?.toLocaleString()}
+                              </td>
+                              <td className="p-3 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleSmmRecommended(svc)}
+                                  className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black border transition-all active:scale-95 inline-flex items-center gap-1 ${
+                                    svc.is_recommended
+                                      ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/30'
+                                      : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-emerald-300 hover:border-emerald-500/40'
+                                  }`}
+                                  title={svc.is_recommended ? 'Remove from Recommended category' : 'Mark as Recommended (creates Recommended category for users)'}
+                                >
+                                  <Star className={`w-3 h-3 ${svc.is_recommended ? 'fill-current' : ''}`} />
+                                  <span>{svc.is_recommended ? 'Recommended' : 'Recommend'}</span>
+                                </button>
                               </td>
                             </tr>
                           );

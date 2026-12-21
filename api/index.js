@@ -131761,6 +131761,20 @@ var SmmService = class {
         CREATE INDEX IF NOT EXISTS idx_smm_services_cat ON smm_services(category);
       `).catch(() => {
       });
+      await query(`ALTER TABLE smm_services ADD COLUMN IF NOT EXISTS is_recommended BOOLEAN DEFAULT FALSE`).catch(() => {
+      });
+      await query(`
+        CREATE TABLE IF NOT EXISTS smm_favorites (
+          id SERIAL PRIMARY KEY,
+          user_id VARCHAR(255) NOT NULL,
+          service_id INT NOT NULL,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(user_id, service_id)
+        )
+      `).catch(() => {
+      });
+      await query(`CREATE INDEX IF NOT EXISTS idx_smm_favorites_user ON smm_favorites(user_id)`).catch(() => {
+      });
     } catch (err) {
       console.warn("ensureTables non-fatal:", err.message);
     }
@@ -131915,12 +131929,12 @@ var SmmService = class {
       return cachedServicesList.enabled;
     }
     try {
-      const queryStr = showAll ? "SELECT id, service_id, name, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, custom_markup_percent FROM smm_services ORDER BY category ASC, rate_rwf ASC" : "SELECT id, service_id, name, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, custom_markup_percent FROM smm_services WHERE is_enabled = TRUE ORDER BY category ASC, rate_rwf ASC";
+      const queryStr = showAll ? "SELECT id, service_id, name, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, is_recommended, custom_markup_percent FROM smm_services ORDER BY category ASC, rate_rwf ASC" : "SELECT id, service_id, name, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, is_recommended, custom_markup_percent FROM smm_services WHERE is_enabled = TRUE ORDER BY category ASC, rate_rwf ASC";
       const res = await query(queryStr);
       if (res.rowCount === 0 && !showAll) {
         await this.ensureTables();
         await this.seedDefaultServicesIfEmpty();
-        const retryRes = await query("SELECT id, service_id, name, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, custom_markup_percent FROM smm_services WHERE is_enabled = TRUE ORDER BY category ASC, rate_rwf ASC");
+        const retryRes = await query("SELECT id, service_id, name, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, is_recommended, custom_markup_percent FROM smm_services WHERE is_enabled = TRUE ORDER BY category ASC, rate_rwf ASC");
         res.rows = retryRes.rows;
       }
       const enriched = res.rows.map((svc) => {
@@ -132011,6 +132025,41 @@ var SmmService = class {
     }
     invalidateSmmServicesCache();
     return res.rows[0];
+  }
+  static async toggleRecommended(id, isRecommended) {
+    await this.ensureTables();
+    let res;
+    if (isRecommended !== void 0) {
+      res = await query("UPDATE smm_services SET is_recommended = $1, updated_at = CURRENT_TIMESTAMP WHERE id::text = $2 OR service_id::text = $2 RETURNING *", [Boolean(isRecommended), String(id)]);
+    } else {
+      res = await query("UPDATE smm_services SET is_recommended = NOT COALESCE(is_recommended, FALSE), updated_at = CURRENT_TIMESTAMP WHERE id::text = $1 OR service_id::text = $1 RETURNING *", [String(id)]);
+    }
+    invalidateSmmServicesCache();
+    return res.rows[0];
+  }
+  static async getFavorites(userId) {
+    await this.ensureTables();
+    const res = await query("SELECT service_id FROM smm_favorites WHERE user_id = $1 ORDER BY created_at DESC", [String(userId)]).catch(() => ({ rows: [] }));
+    return (res.rows || []).map((r5) => Number(r5.service_id)).filter((n3) => Number.isFinite(n3));
+  }
+  static async toggleFavorite(userId, serviceId) {
+    await this.ensureTables();
+    const sid = Number(serviceId);
+    if (!Number.isFinite(sid)) {
+      return { favoriteServiceIds: await this.getFavorites(userId), isFavorite: false };
+    }
+    const existing = await query("SELECT id FROM smm_favorites WHERE user_id = $1 AND service_id = $2 LIMIT 1", [String(userId), sid]).catch(() => ({ rowCount: 0 }));
+    let isFavorite = false;
+    if (existing.rowCount && existing.rowCount > 0) {
+      await query("DELETE FROM smm_favorites WHERE user_id = $1 AND service_id = $2", [String(userId), sid]).catch(() => {
+      });
+      isFavorite = false;
+    } else {
+      await query("INSERT INTO smm_favorites (user_id, service_id) VALUES ($1, $2) ON CONFLICT (user_id, service_id) DO NOTHING", [String(userId), sid]).catch(() => {
+      });
+      isFavorite = true;
+    }
+    return { favoriteServiceIds: await this.getFavorites(userId), isFavorite };
   }
   static async bulkToggleServices(serviceIds, isEnabled) {
     await this.ensureTables();
@@ -156997,6 +157046,31 @@ app.get("/api/smm/services", async (req, res) => {
 app.post("/api/smm/sync", authenticateToken, requireAdminRole, async (req, res) => {
   const result = await SmmService.syncServices();
   return res.json(result);
+});
+app.post("/api/smm/services/:id/recommended", authenticateToken, requireAdminRole, async (req, res) => {
+  try {
+    const service = await SmmService.toggleRecommended(String(req.params.id), req.body?.is_recommended);
+    if (!service) return res.status(404).json({ success: false, error: "Service not found." });
+    return res.json({ success: true, service });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+app.get("/api/smm/favorites", authenticateToken, async (req, res) => {
+  try {
+    const favoriteServiceIds = await SmmService.getFavorites(req.user.id);
+    return res.json({ success: true, favoriteServiceIds });
+  } catch (err) {
+    return res.json({ success: true, favoriteServiceIds: [] });
+  }
+});
+app.post("/api/smm/favorites/:serviceId/toggle", authenticateToken, async (req, res) => {
+  try {
+    const result = await SmmService.toggleFavorite(req.user.id, Number(req.params.serviceId));
+    return res.json({ success: true, ...result });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
 });
 app.post("/api/smm/services/:id/toggle", authenticateToken, requireAdminRole, async (req, res) => {
   try {
