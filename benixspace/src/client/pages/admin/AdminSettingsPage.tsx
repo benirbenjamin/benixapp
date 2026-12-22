@@ -140,6 +140,12 @@ export const AdminSettingsPage: React.FC = () => {
   const [smmOrdersSyncing, setSmmOrdersSyncing] = useState(false);
   const [smmRetryingId, setSmmRetryingId] = useState<number | null>(null);
   const [smmOrderSyncingId, setSmmOrderSyncingId] = useState<number | null>(null);
+  const [smmOrderCancelingId, setSmmOrderCancelingId] = useState<number | null>(null);
+  const [smmOrderRefillingId, setSmmOrderRefillingId] = useState<number | null>(null);
+  const [smmEditingOrder, setSmmEditingOrder] = useState<any | null>(null);
+  const [smmEditLink, setSmmEditLink] = useState('');
+  const [smmEditQuantity, setSmmEditQuantity] = useState('');
+  const [smmSavingOrderEdit, setSmmSavingOrderEdit] = useState(false);
   const [smmOrderSearch, setSmmOrderSearch] = useState('');
   const [smmOrderStatusFilter, setSmmOrderStatusFilter] = useState('all');
   const [smmLocalToggles, setSmmLocalToggles] = useState<Record<number, boolean>>({});
@@ -453,6 +459,95 @@ export const AdminSettingsPage: React.FC = () => {
     } finally {
       setSmmOrderSyncingId(null);
       setTimeout(() => { setError(''); setSuccess(''); }, 4000);
+    }
+  };
+
+  const handleCancelSmmOrder = async (ord: any) => {
+    const token = getAuthToken();
+    if (!token) return;
+    if (!window.confirm(`Cancel order #${ord.id} with the SMM provider?`)) return;
+    setSmmOrderCancelingId(ord.id);
+    try {
+      const res = await fetch(`/api/smm/orders/${ord.id}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setSuccess(data.message || `Order #${ord.id} canceled.`);
+        await fetchSmmData();
+      } else {
+        setError(data.error || `Failed to cancel order #${ord.id}.`);
+      }
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setSmmOrderCancelingId(null);
+      setTimeout(() => { setError(''); setSuccess(''); }, 4000);
+    }
+  };
+
+  const handleRefillSmmOrder = async (ord: any) => {
+    const token = getAuthToken();
+    if (!token) return;
+    if (!window.confirm(`Request a refill for order #${ord.id} from the SMM provider?`)) return;
+    setSmmOrderRefillingId(ord.id);
+    try {
+      const res = await fetch(`/api/smm/orders/${ord.id}/refill`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setSuccess(data.message || `Refill requested for order #${ord.id}.`);
+        await fetchSmmData();
+      } else {
+        setError(data.error || `Failed to request refill for order #${ord.id}.`);
+      }
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setSmmOrderRefillingId(null);
+      setTimeout(() => { setError(''); setSuccess(''); }, 4000);
+    }
+  };
+
+  const openEditSmmOrder = (ord: any) => {
+    setSmmEditingOrder(ord);
+    setSmmEditLink(String(ord.link || ''));
+    setSmmEditQuantity(String(ord.quantity ?? ''));
+  };
+
+  const closeEditSmmOrder = () => {
+    if (smmSavingOrderEdit) return;
+    setSmmEditingOrder(null);
+  };
+
+  const handleSaveSmmOrderEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!smmEditingOrder) return;
+    const token = getAuthToken();
+    if (!token) return;
+    setSmmSavingOrderEdit(true);
+    try {
+      const res = await fetch(`/api/smm/orders/${smmEditingOrder.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ link: smmEditLink.trim(), quantity: smmEditQuantity })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setSuccess(data.message || `Order #${smmEditingOrder.id} updated.`);
+        setSmmEditingOrder(null);
+        await fetchSmmData();
+      } else {
+        setError(data.error || 'Failed to update order.');
+      }
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setSmmSavingOrderEdit(false);
+      setTimeout(() => { setError(''); setSuccess(''); }, 5000);
     }
   };
 
@@ -2195,6 +2290,12 @@ export const AdminSettingsPage: React.FC = () => {
                           const st = String(ord.status || '').toLowerCase();
                           const isPending = ['pending', 'pending_deposit'].includes(st);
                           const hasProviderOrder = Boolean(ord.external_order_id);
+                          const svc = smmServices.find((s: any) => Number(s.service_id) === Number(ord.service_id));
+                          const canCancel = Boolean(ord.service_cancel) || Boolean(svc?.cancel);
+                          const canRefill = Boolean(ord.service_refill) || Boolean(svc?.refill);
+                          const isTerminal = ['completed', 'partial', 'canceled', 'cancelled', 'refunded'].includes(st);
+                          const canCancelNow = canCancel && hasProviderOrder && !isTerminal;
+                          const canRefillNow = canRefill && hasProviderOrder && ['completed', 'partial'].includes(st);
                           return (
                             <tr key={ord.id} className="hover:bg-slate-800/30 transition-colors align-top">
                               <td className="p-3 font-mono text-[11px]">
@@ -2213,6 +2314,14 @@ export const AdminSettingsPage: React.FC = () => {
                               <td className="p-3 max-w-[200px]">
                                 <span className="font-bold text-white block text-[11px]" title={ord.service_name}>{ord.service_name}</span>
                                 <span className="text-[10px] text-slate-500 font-mono">ID: {ord.service_id}</span>
+                                <div className="flex items-center gap-1 flex-wrap mt-1">
+                                  {canCancel && (
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 font-bold">Cancel API</span>
+                                  )}
+                                  {canRefill && (
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">Refill API</span>
+                                  )}
+                                </div>
                               </td>
                               <td className="p-3 max-w-[180px]">
                                 <a href={ord.link} target="_blank" rel="noreferrer" className="text-blue-400 hover:underline truncate block" title={ord.link}>{ord.link}</a>
@@ -2237,13 +2346,19 @@ export const AdminSettingsPage: React.FC = () => {
                                     {String(details.lastError)}
                                   </span>
                                 )}
+                                {details.cancelRequestedAt && (
+                                  <span className="block text-[10px] text-rose-300 mt-1">Cancel requested</span>
+                                )}
+                                {details.refillRequestedAt && (
+                                  <span className="block text-[10px] text-emerald-300 mt-1">Refill requested</span>
+                                )}
                               </td>
                               <td className="p-3 text-[11px] text-slate-400 whitespace-nowrap">
                                 {new Date(ord.created_at).toLocaleDateString()}
                                 <span className="block text-[10px]">{new Date(ord.created_at).toLocaleTimeString()}</span>
                               </td>
                               <td className="p-3">
-                                <div className="flex flex-col gap-1.5 min-w-[105px]">
+                                <div className="flex flex-col gap-1.5 min-w-[110px]">
                                   {isPending && (
                                     <button
                                       onClick={() => handleRetryPendingOrder(ord.id)}
@@ -2253,6 +2368,30 @@ export const AdminSettingsPage: React.FC = () => {
                                       {smmRetryingId === ord.id ? 'Placing...' : 'Retry Order'}
                                     </button>
                                   )}
+                                  {canCancelNow && (
+                                    <button
+                                      onClick={() => handleCancelSmmOrder(ord)}
+                                      disabled={smmOrderCancelingId === ord.id}
+                                      className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[10px] transition-all active:scale-95 disabled:opacity-50"
+                                    >
+                                      {smmOrderCancelingId === ord.id ? 'Canceling...' : 'Cancel Order'}
+                                    </button>
+                                  )}
+                                  {canRefillNow && (
+                                    <button
+                                      onClick={() => handleRefillSmmOrder(ord)}
+                                      disabled={smmOrderRefillingId === ord.id}
+                                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] transition-all active:scale-95 disabled:opacity-50"
+                                    >
+                                      {smmOrderRefillingId === ord.id ? 'Refilling...' : 'Refill Order'}
+                                    </button>
+                                  )}
+                                  <button
+                                    onClick={() => openEditSmmOrder(ord)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white font-bold text-[10px] transition-all active:scale-95"
+                                  >
+                                    Edit Order
+                                  </button>
                                   {hasProviderOrder && (
                                     <button
                                       onClick={() => handleSyncSingleSmmOrder(ord.id)}
@@ -2272,6 +2411,80 @@ export const AdminSettingsPage: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {/* Edit Order Modal */}
+              {smmEditingOrder && (
+                <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4" onClick={closeEditSmmOrder}>
+                  <form
+                    onSubmit={handleSaveSmmOrderEdit}
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full max-w-lg rounded-3xl border border-slate-700 bg-[#131926] p-6 shadow-2xl space-y-4 text-white"
+                  >
+                    <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                      <div>
+                        <h4 className="text-base font-black text-white">Edit Order #{smmEditingOrder.id}</h4>
+                        <p className="text-[11px] text-slate-400 mt-0.5">{smmEditingOrder.service_name}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={closeEditSmmOrder}
+                        className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300"
+                        title="Close"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {smmEditingOrder.external_order_id && (
+                      <div className="p-3 rounded-2xl bg-amber-950/60 border border-amber-500/40 text-amber-200 text-[11px] leading-relaxed">
+                        Provider order #{smmEditingOrder.external_order_id} is already submitted. Editing updates the local BenixSpace order record only; use Cancel + Rebuy if the provider order also needs changing.
+                      </div>
+                    )}
+
+                    <div className="space-y-3">
+                      <div>
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">Target Link</label>
+                        <input
+                          type="text"
+                          value={smmEditLink}
+                          onChange={(e) => setSmmEditLink(e.target.value)}
+                          required
+                          className="w-full px-3 py-2.5 rounded-xl bg-[#1A2234] border border-slate-700 text-white text-xs focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">Quantity</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={smmEditQuantity}
+                          onChange={(e) => setSmmEditQuantity(e.target.value)}
+                          required
+                          className="w-full px-3 py-2.5 rounded-xl bg-[#1A2234] border border-slate-700 text-white font-mono text-xs focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                      <button
+                        type="button"
+                        onClick={closeEditSmmOrder}
+                        disabled={smmSavingOrderEdit}
+                        className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={smmSavingOrderEdit}
+                        className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs disabled:opacity-50"
+                      >
+                        {smmSavingOrderEdit ? 'Saving...' : 'Save Order Changes'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
 
               {/* Services Filter Bar: Search + Platform + Category + Visibility */}
               <div className="space-y-3 pt-2">

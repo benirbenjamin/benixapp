@@ -1141,6 +1141,187 @@ export class SmmService {
     }
   }
 
+  private static extractProviderActionError(res: any, action: 'cancel' | 'refill'): string | null {
+    if (res === undefined || res === null) return 'No response received from SMM provider.';
+    if (typeof res === 'string') return res.trim() || null;
+    if (typeof res !== 'object') return null;
+    if (res.error) return String(res.error);
+
+    const items = Array.isArray(res) ? res : [res];
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.error) return String(item.error);
+      const info = item[action];
+      if (info && typeof info === 'object') {
+        if (info.error) return String(info.error);
+        if (info.is_possible === false) {
+          return String(info.reason || info.message || `Provider says this order cannot be ${action === 'cancel' ? 'canceled' : 'refilled'}.`);
+        }
+      }
+    }
+
+    if (!Array.isArray(res) && res.raw) return 'Unexpected response from SMM provider.';
+    return null;
+  }
+
+  static async cancelOrder(orderId: number | string): Promise<{ success: boolean; message: string; providerResponse?: any }> {
+    await this.ensureTables();
+    const ordRes = await query(
+      `SELECT o.*, s.cancel AS service_cancel
+       FROM smm_orders o
+       LEFT JOIN smm_services s ON s.service_id = o.service_id
+       WHERE o.id = $1`,
+      [orderId]
+    );
+    if (ordRes.rowCount === 0) throw new Error('Order not found');
+    const ord = ordRes.rows[0];
+
+    if (ord.service_cancel === false) {
+      throw new Error('Cancellation is not available for this service in the provider API.');
+    }
+    if (!ord.external_order_id) {
+      throw new Error('Order has not been submitted to the provider yet.');
+    }
+    const currentStatus = String(ord.status || '').toLowerCase();
+    if (['canceled', 'cancelled', 'refunded'].includes(currentStatus)) {
+      return { success: true, message: `Order #${orderId} is already canceled.` };
+    }
+
+    const providerRes = await this.callApi('cancel', { orders: ord.external_order_id });
+    const providerError = this.extractProviderActionError(providerRes, 'cancel');
+    if (providerError) throw new Error(providerError);
+
+    await query(
+      `UPDATE smm_orders
+       SET status = 'canceled',
+           status_details = (CASE WHEN status_details IS NULL OR jsonb_typeof(status_details) <> 'object' THEN '{}'::jsonb ELSE status_details END) || $1::jsonb,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2`,
+      [
+        JSON.stringify({
+          cancelRequestedAt: new Date().toISOString(),
+          providerCancelResponse: providerRes
+        }),
+        orderId
+      ]
+    );
+
+    return {
+      success: true,
+      message: `Cancel request sent to provider for order #${orderId} (Provider #${ord.external_order_id}).`,
+      providerResponse: providerRes
+    };
+  }
+
+  static async refillOrder(orderId: number | string): Promise<{ success: boolean; message: string; providerResponse?: any }> {
+    await this.ensureTables();
+    const ordRes = await query(
+      `SELECT o.*, s.refill AS service_refill
+       FROM smm_orders o
+       LEFT JOIN smm_services s ON s.service_id = o.service_id
+       WHERE o.id = $1`,
+      [orderId]
+    );
+    if (ordRes.rowCount === 0) throw new Error('Order not found');
+    const ord = ordRes.rows[0];
+
+    if (ord.service_refill === false) {
+      throw new Error('Refill is not available for this service in the provider API.');
+    }
+    if (!ord.external_order_id) {
+      throw new Error('Order has not been submitted to the provider yet.');
+    }
+    const currentStatus = String(ord.status || '').toLowerCase();
+    if (['canceled', 'cancelled', 'refunded'].includes(currentStatus)) {
+      throw new Error('Canceled or refunded orders cannot be refilled.');
+    }
+
+    const providerRes = await this.callApi('refill', { orders: ord.external_order_id });
+    const providerError = this.extractProviderActionError(providerRes, 'refill');
+    if (providerError) throw new Error(providerError);
+
+    await query(
+      `UPDATE smm_orders
+       SET status_details = (CASE WHEN status_details IS NULL OR jsonb_typeof(status_details) <> 'object' THEN '{}'::jsonb ELSE status_details END) || $1::jsonb,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2`,
+      [
+        JSON.stringify({
+          refillRequestedAt: new Date().toISOString(),
+          providerRefillResponse: providerRes
+        }),
+        orderId
+      ]
+    );
+
+    return {
+      success: true,
+      message: `Refill request sent to provider for order #${orderId} (Provider #${ord.external_order_id}).`,
+      providerResponse: providerRes
+    };
+  }
+
+  static async updateOrderAdmin(
+    orderId: number | string,
+    updates: { link?: string; quantity?: number | string }
+  ): Promise<{ success: boolean; order: any; message: string }> {
+    await this.ensureTables();
+    const ordRes = await query('SELECT * FROM smm_orders WHERE id = $1', [orderId]);
+    if (ordRes.rowCount === 0) throw new Error('Order not found');
+    const ord = ordRes.rows[0];
+
+    const newLink = updates.link !== undefined ? String(updates.link).trim() : String(ord.link || '').trim();
+    if (!newLink) throw new Error('Order link cannot be empty.');
+    if (newLink.length > 2000) throw new Error('Order link is too long.');
+
+    let newQuantity = Number(ord.quantity);
+    if (updates.quantity !== undefined) {
+      const parsed = parseInt(String(updates.quantity), 10);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        throw new Error('Quantity must be a positive whole number.');
+      }
+      newQuantity = parsed;
+    }
+
+    const svcRes = await query('SELECT min_quantity, max_quantity FROM smm_services WHERE service_id = $1', [ord.service_id]);
+    if (svcRes.rowCount > 0) {
+      const minQty = Number(svcRes.rows[0].min_quantity || 1);
+      const maxQty = Number(svcRes.rows[0].max_quantity || 1000000000);
+      if (newQuantity < minQty || newQuantity > maxQty) {
+        throw new Error(`Quantity must be between ${minQty.toLocaleString()} and ${maxQty.toLocaleString()} for this service.`);
+      }
+    }
+
+    const updated = await query(
+      `UPDATE smm_orders
+       SET link = $1,
+           quantity = $2,
+           status_details = (CASE WHEN status_details IS NULL OR jsonb_typeof(status_details) <> 'object' THEN '{}'::jsonb ELSE status_details END) || $3::jsonb,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $4
+       RETURNING *`,
+      [
+        newLink,
+        newQuantity,
+        JSON.stringify({
+          editedByAdminAt: new Date().toISOString(),
+          previousLink: ord.link,
+          previousQuantity: ord.quantity
+        }),
+        orderId
+      ]
+    );
+
+    const note = ord.external_order_id
+      ? ` Local order record updated. Provider order #${ord.external_order_id} was not modified (use Cancel + Rebuy if needed).`
+      : '';
+    return {
+      success: true,
+      order: updated.rows[0],
+      message: `Order #${orderId} updated successfully.${note}`
+    };
+  }
+
   static async runMaintenance(): Promise<any> {
     const pending = await this.processPendingOrders({ limit: 20 });
     const statuses = await this.refreshOrderStatuses({ limit: 20 });
@@ -1217,9 +1398,12 @@ export class SmmService {
     await this.ensureTables();
     try {
       const ordRes = await query(`
-        SELECT o.*, u.email as user_email, u.name as user_name 
+        SELECT o.*, u.email as user_email, u.name as user_name,
+               COALESCE(s.refill, FALSE) as service_refill,
+               COALESCE(s.cancel, FALSE) as service_cancel
         FROM smm_orders o 
         LEFT JOIN core_users u ON o.user_id = u.id 
+        LEFT JOIN smm_services s ON s.service_id = o.service_id
         ORDER BY o.created_at DESC 
         LIMIT 200
       `);

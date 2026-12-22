@@ -8591,6 +8591,36 @@ app.post('/api/smm/orders/:id/sync', authenticateToken, requireAdminRole, async 
   }
 });
 
+app.post('/api/smm/orders/:id/cancel', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
+  try {
+    const result = await SmmService.cancelOrder(String(req.params.id));
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/smm/orders/:id/refill', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
+  try {
+    const result = await SmmService.refillOrder(String(req.params.id));
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.patch('/api/smm/orders/:id', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
+  try {
+    const result = await SmmService.updateOrderAdmin(String(req.params.id), {
+      link: req.body?.link,
+      quantity: req.body?.quantity
+    });
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 app.post('/api/smm/orders/:id/retry', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
   try {
     const result = await SmmService.retryPendingOrder(String(req.params.id));
