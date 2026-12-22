@@ -19,6 +19,33 @@ import {
   Layers, RefreshCw, Eye, Sparkles, Check, Film, Plus, Trash2, X, FileText, Users, CreditCard, Edit, Star
 } from 'lucide-react';
 
+const getAdminSmmOrderStatusInfo = (status?: string): { label: string; className: string } => {
+  const s = String(status || '').toLowerCase().trim();
+  if (s === 'pending_deposit' || s === 'pending') {
+    return { label: 'Pending', className: 'bg-amber-500/20 text-amber-300 border border-amber-500/30' };
+  }
+  if (s === 'processing') {
+    return { label: 'Processing', className: 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30' };
+  }
+  if (s === 'in_progress' || s === 'inprogress') {
+    return { label: 'In Progress', className: 'bg-blue-500/20 text-blue-300 border border-blue-500/30' };
+  }
+  if (s === 'completed') {
+    return { label: 'Completed', className: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' };
+  }
+  if (s === 'partial') {
+    return { label: 'Partial', className: 'bg-orange-500/20 text-orange-300 border border-orange-500/30' };
+  }
+  if (s === 'canceled' || s === 'cancelled') {
+    return { label: 'Canceled', className: 'bg-rose-500/20 text-rose-300 border border-rose-500/30' };
+  }
+  if (s === 'refunded') {
+    return { label: 'Refunded', className: 'bg-purple-500/20 text-purple-300 border border-purple-500/30' };
+  }
+  const fallback = s ? s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Pending';
+  return { label: fallback, className: 'bg-slate-800 text-slate-400' };
+};
+
 export const AdminSettingsPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<'branding' | 'contacts' | 'adsense' | 'smm' | 'drive' | 'pawapay' | 'flutterwave' | 'email' | 'modules' | 'database' | 'submissions' | 'platform'>('branding');
@@ -108,8 +135,13 @@ export const AdminSettingsPage: React.FC = () => {
   const [smmVisibilityFilter, setSmmVisibilityFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [smmSearch, setSmmSearch] = useState('');
   const [smmPendingOrders, setSmmPendingOrders] = useState<any[]>([]);
+  const [smmAllOrders, setSmmAllOrders] = useState<any[]>([]);
   const [smmOrdersLoading, setSmmOrdersLoading] = useState(false);
+  const [smmOrdersSyncing, setSmmOrdersSyncing] = useState(false);
   const [smmRetryingId, setSmmRetryingId] = useState<number | null>(null);
+  const [smmOrderSyncingId, setSmmOrderSyncingId] = useState<number | null>(null);
+  const [smmOrderSearch, setSmmOrderSearch] = useState('');
+  const [smmOrderStatusFilter, setSmmOrderStatusFilter] = useState('all');
   const [smmLocalToggles, setSmmLocalToggles] = useState<Record<number, boolean>>({});
   const [smmVisibleLimit, setSmmVisibleLimit] = useState(50);
   const [smmSavingBulk, setSmmSavingBulk] = useState(false);
@@ -170,7 +202,10 @@ export const AdminSettingsPage: React.FC = () => {
       const ordRes = await fetch('/api/smm/orders/all', { headers: { Authorization: `Bearer ${token}` } });
       const ordData = await ordRes.json();
       if (ordData.success && Array.isArray(ordData.orders)) {
-        setSmmPendingOrders(ordData.orders.filter((o: any) => o.status === 'pending_deposit'));
+        setSmmAllOrders(ordData.orders);
+        setSmmPendingOrders(
+          ordData.orders.filter((o: any) => ['pending_deposit', 'pending'].includes(String(o.status || '').toLowerCase()))
+        );
       }
     } catch {} finally {
       setSmmOrdersLoading(false);
@@ -371,6 +406,56 @@ export const AdminSettingsPage: React.FC = () => {
     }
   };
 
+  const handleSyncAllSmmOrders = async () => {
+    const token = getAuthToken();
+    if (!token) return;
+    setSmmOrdersSyncing(true);
+    try {
+      const res = await fetch('/api/smm/orders/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (data.success) {
+        const placed = Number(data.pending?.placed || 0);
+        const updated = Number(data.statuses?.updated || 0);
+        setSuccess(`Provider sync complete: ${placed} pending order(s) placed, ${updated} status update(s).`);
+        await fetchSmmData();
+      } else {
+        setError(data.error || 'Failed to sync orders with provider.');
+      }
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setSmmOrdersSyncing(false);
+      setTimeout(() => { setError(''); setSuccess(''); }, 5000);
+    }
+  };
+
+  const handleSyncSingleSmmOrder = async (orderId: number) => {
+    const token = getAuthToken();
+    if (!token) return;
+    setSmmOrderSyncingId(orderId);
+    try {
+      const res = await fetch(`/api/smm/orders/${orderId}/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (data.success) {
+        setSuccess(`Order #${orderId} synced — Provider status: ${data.providerStatus || data.status}.`);
+        await fetchSmmData();
+      } else {
+        setError(data.error || `Failed to sync order #${orderId}.`);
+      }
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setSmmOrderSyncingId(null);
+      setTimeout(() => { setError(''); setSuccess(''); }, 4000);
+    }
+  };
+
   const smmPlatforms = useMemo(() => {
     const list = Array.from(new Set(smmServices.map((s) => s.platform || 'Other Services'))).filter(Boolean);
     return list.sort();
@@ -390,11 +475,44 @@ export const AdminSettingsPage: React.FC = () => {
         const q = smmSearch.toLowerCase();
         return (
           (s.name || '').toLowerCase().includes(q) ||
+          (s.description || '').toLowerCase().includes(q) ||
           (s.category || '').toLowerCase().includes(q) ||
           String(s.service_id).includes(q)
         );
       });
   }, [smmServices, smmPlatformFilter, smmCategoryFilter, smmVisibilityFilter, smmSearch, smmLocalToggles]);
+
+  const filteredSmmOrders = useMemo(() => {
+    const q = smmOrderSearch.trim().toLowerCase();
+    const statusFilter = smmOrderStatusFilter;
+    return smmAllOrders.filter((o: any) => {
+      const st = String(o.status || '').toLowerCase();
+      if (statusFilter !== 'all') {
+        if (statusFilter === 'pending') {
+          if (!['pending', 'pending_deposit'].includes(st)) return false;
+        } else if (statusFilter === 'in_progress') {
+          if (!['in_progress', 'inprogress'].includes(st)) return false;
+        } else if (statusFilter === 'canceled') {
+          if (!['canceled', 'cancelled'].includes(st)) return false;
+        } else if (st !== statusFilter) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return [
+        String(o.id),
+        o.external_order_id,
+        o.user_email,
+        o.user_name,
+        o.user_id,
+        o.service_name,
+        o.link,
+        String(o.service_id)
+      ]
+        .filter((v) => v !== undefined && v !== null && String(v) !== '')
+        .some((v) => String(v).toLowerCase().includes(q));
+    });
+  }, [smmAllOrders, smmOrderSearch, smmOrderStatusFilter]);
 
   const pendingSmmChangesCount = useMemo(() => {
     let count = 0;
@@ -1977,14 +2095,17 @@ export const AdminSettingsPage: React.FC = () => {
                     <span>⚠️ {smmPendingOrders.length} Order(s) Awaiting SMMFollows Deposit! (Users already paid from real wallet)</span>
                   </div>
                   <p className="text-[11px] text-slate-300">
-                    Deposit funds to your account on <a href="https://smmfollows.com" target="_blank" rel="noreferrer" className="text-blue-400 underline font-bold">smmfollows.com</a>, then click "Retry Order" below to submit them immediately.
+                    Deposit funds to your account on <a href="https://smmfollows.com" target="_blank" rel="noreferrer" className="text-blue-400 underline font-bold">smmfollows.com</a>. Queued orders are retried automatically, or click "Retry Order" below to submit immediately.
                   </p>
                   <div className="space-y-2 max-h-48 overflow-y-auto">
                     {smmPendingOrders.map((ord) => (
                       <div key={ord.id} className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center justify-between text-xs gap-3">
                         <div>
-                          <span className="font-bold text-white block">{ord.service_name}</span>
-                          <span className="text-[10px] text-slate-400">Qty: {ord.quantity.toLocaleString()} | Paid: {Number(ord.charge_rwf).toLocaleString()} RWF (${ord.charge_usd} USD) | User: {ord.user_email || ord.user_id}</span>
+                          <span className="font-bold text-white block">Order #{ord.id} — {ord.service_name}</span>
+                          <span className="text-[10px] text-slate-400">Qty: {Number(ord.quantity).toLocaleString()} | Paid: {Number(ord.charge_rwf).toLocaleString()} RWF (${ord.charge_usd} USD) | User: {ord.user_email || ord.user_id}</span>
+                          {ord.retry_count > 0 && (
+                            <span className="block text-[10px] text-amber-400/80">Auto-retry attempts: {ord.retry_count}</span>
+                          )}
                         </div>
                         <button
                           onClick={() => handleRetryPendingOrder(ord.id)}
@@ -1998,6 +2119,159 @@ export const AdminSettingsPage: React.FC = () => {
                   </div>
                 </div>
               )}
+
+              {/* Placed Orders Management */}
+              <div className="space-y-3 border-t border-slate-800 pt-5">
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-sm font-black text-white flex items-center gap-2">
+                      <ShoppingBag className="w-4 h-4 text-emerald-400" /> Placed Orders Management
+                    </h4>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      View and manage every order placed by users, sync real provider statuses, and retry pending orders. Showing {filteredSmmOrders.length} of {smmAllOrders.length}.
+                    </p>
+                  </div>
+                  <button
+                    onClick={handleSyncAllSmmOrders}
+                    disabled={smmOrdersSyncing}
+                    className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 transition-all active:scale-95 disabled:opacity-50 shrink-0"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${smmOrdersSyncing ? 'animate-spin' : ''}`} />
+                    <span>{smmOrdersSyncing ? 'Syncing...' : 'Sync Statuses from SMMFollows'}</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="relative sm:col-span-2">
+                    <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-500" />
+                    <input
+                      type="text"
+                      value={smmOrderSearch}
+                      onChange={(e) => setSmmOrderSearch(e.target.value)}
+                      placeholder="Search by Order ID, Provider ID, user email, service, or link..."
+                      className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#1A2234] border border-slate-800 text-white text-xs focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <select
+                    value={smmOrderStatusFilter}
+                    onChange={(e) => setSmmOrderStatusFilter(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-[#1A2234] border border-slate-800 text-white text-xs focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="all">All Statuses</option>
+                    <option value="pending">Pending</option>
+                    <option value="processing">Processing</option>
+                    <option value="in_progress">In Progress</option>
+                    <option value="completed">Completed</option>
+                    <option value="partial">Partial</option>
+                    <option value="canceled">Canceled</option>
+                    <option value="refunded">Refunded</option>
+                  </select>
+                </div>
+
+                {smmOrdersLoading ? (
+                  <div className="py-8 text-center text-slate-400 text-xs">Loading placed orders...</div>
+                ) : filteredSmmOrders.length === 0 ? (
+                  <div className="py-8 text-center text-slate-400 text-xs">No placed orders match this filter.</div>
+                ) : (
+                  <div className="overflow-x-auto rounded-2xl border border-slate-800">
+                    <table className="w-full text-left text-xs text-slate-300">
+                      <thead className="bg-[#1A2234] text-[10px] text-slate-400 uppercase tracking-wider">
+                        <tr>
+                          <th className="p-3">Order ID</th>
+                          <th className="p-3">User</th>
+                          <th className="p-3">Service</th>
+                          <th className="p-3">Target Link</th>
+                          <th className="p-3">Qty</th>
+                          <th className="p-3">Paid</th>
+                          <th className="p-3">Status</th>
+                          <th className="p-3">Date</th>
+                          <th className="p-3">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60">
+                        {filteredSmmOrders.map((ord) => {
+                          const statusInfo = getAdminSmmOrderStatusInfo(ord.status);
+                          const details = ord.status_details && typeof ord.status_details === 'object' ? ord.status_details : {};
+                          const st = String(ord.status || '').toLowerCase();
+                          const isPending = ['pending', 'pending_deposit'].includes(st);
+                          const hasProviderOrder = Boolean(ord.external_order_id);
+                          return (
+                            <tr key={ord.id} className="hover:bg-slate-800/30 transition-colors align-top">
+                              <td className="p-3 font-mono text-[11px]">
+                                <span className="font-black text-white block">#{ord.id}</span>
+                                {ord.external_order_id && (
+                                  <span className="block text-[10px] text-slate-400">Provider #{ord.external_order_id}</span>
+                                )}
+                                {Number(ord.retry_count || 0) > 0 && (
+                                  <span className="block text-[10px] text-amber-400/80">Retries: {ord.retry_count}</span>
+                                )}
+                              </td>
+                              <td className="p-3">
+                                <span className="font-bold text-white block text-[11px]">{ord.user_name || 'User'}</span>
+                                <span className="text-[10px] text-slate-400 break-all">{ord.user_email || ord.user_id}</span>
+                              </td>
+                              <td className="p-3 max-w-[200px]">
+                                <span className="font-bold text-white block text-[11px]" title={ord.service_name}>{ord.service_name}</span>
+                                <span className="text-[10px] text-slate-500 font-mono">ID: {ord.service_id}</span>
+                              </td>
+                              <td className="p-3 max-w-[180px]">
+                                <a href={ord.link} target="_blank" rel="noreferrer" className="text-blue-400 hover:underline truncate block" title={ord.link}>{ord.link}</a>
+                              </td>
+                              <td className="p-3 font-mono font-bold text-white">{Number(ord.quantity).toLocaleString()}</td>
+                              <td className="p-3 font-mono">
+                                <span className="text-emerald-400 font-bold block">{Number(ord.charge_rwf).toLocaleString()} RWF</span>
+                                <span className="text-[10px] text-slate-400">${Number(ord.charge_usd).toFixed(4)}</span>
+                              </td>
+                              <td className="p-3">
+                                <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase whitespace-nowrap ${statusInfo.className}`}>
+                                  {statusInfo.label}
+                                </span>
+                                {details.providerStatus && (
+                                  <span className="block text-[10px] text-slate-500 mt-1">Provider: {String(details.providerStatus)}</span>
+                                )}
+                                {details.remains !== undefined && (
+                                  <span className="block text-[10px] text-slate-400 mt-1">Remains: {Number(details.remains).toLocaleString()}</span>
+                                )}
+                                {details.lastError && (
+                                  <span className="block text-[10px] text-red-400/80 mt-1 max-w-[180px] truncate" title={String(details.lastError)}>
+                                    {String(details.lastError)}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="p-3 text-[11px] text-slate-400 whitespace-nowrap">
+                                {new Date(ord.created_at).toLocaleDateString()}
+                                <span className="block text-[10px]">{new Date(ord.created_at).toLocaleTimeString()}</span>
+                              </td>
+                              <td className="p-3">
+                                <div className="flex flex-col gap-1.5 min-w-[105px]">
+                                  {isPending && (
+                                    <button
+                                      onClick={() => handleRetryPendingOrder(ord.id)}
+                                      disabled={smmRetryingId === ord.id}
+                                      className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-[10px] transition-all active:scale-95 disabled:opacity-50"
+                                    >
+                                      {smmRetryingId === ord.id ? 'Placing...' : 'Retry Order'}
+                                    </button>
+                                  )}
+                                  {hasProviderOrder && (
+                                    <button
+                                      onClick={() => handleSyncSingleSmmOrder(ord.id)}
+                                      disabled={smmOrderSyncingId === ord.id}
+                                      className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-[10px] transition-all active:scale-95 disabled:opacity-50"
+                                    >
+                                      {smmOrderSyncingId === ord.id ? 'Syncing...' : 'Sync Status'}
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
 
               {/* Services Filter Bar: Search + Platform + Category + Visibility */}
               <div className="space-y-3 pt-2">
@@ -2166,9 +2440,9 @@ export const AdminSettingsPage: React.FC = () => {
                                 />
                               </td>
                               <td className="p-3 font-mono text-[11px] text-slate-300">{svc.service_id}</td>
-                              <td className="p-3 font-bold text-white max-w-xs truncate" title={svc.name}>
-                                <div className="flex items-center gap-1.5">
-                                  <span>{svc.name}</span>
+                              <td className="p-3 max-w-md">
+                                <div className="flex items-start gap-1.5 flex-wrap">
+                                  <span className="font-black text-white leading-snug break-words" title={svc.name}>{svc.name}</span>
                                   {svc.is_recommended && (
                                     <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-0.5 shrink-0">
                                       <Star className="w-2.5 h-2.5 fill-current" /> Recommended
@@ -2180,6 +2454,11 @@ export const AdminSettingsPage: React.FC = () => {
                                     </span>
                                   )}
                                 </div>
+                                {svc.description && (
+                                  <p className="text-[10px] text-slate-400 mt-1 leading-relaxed whitespace-pre-line break-words" title={svc.description}>
+                                    {svc.description}
+                                  </p>
+                                )}
                               </td>
                               <td className="p-3">
                                 <div className="flex items-center gap-1 flex-wrap">

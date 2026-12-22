@@ -42,6 +42,28 @@ let cachedServicesList: { all: any[] | null; enabled: any[] | null; timestamp: n
 };
 const SERVICES_CACHE_TTL = 10 * 60 * 1000; // 10 minutes
 
+// Concurrency guards for background provider calls
+let tablesEnsuredPromise: Promise<void> | null = null;
+let pendingSweepInFlight = false;
+let statusSyncInFlight = false;
+const userMaintenanceAt = new Map<string, number>();
+
+// User-facing status mapping for provider statuses
+const PROVIDER_STATUS_MAP: Record<string, string> = {
+  pending: 'processing',
+  queued: 'processing',
+  processing: 'processing',
+  'in progress': 'in_progress',
+  inprogress: 'in_progress',
+  in_progress: 'in_progress',
+  completed: 'completed',
+  complete: 'completed',
+  partial: 'partial',
+  canceled: 'canceled',
+  cancelled: 'canceled',
+  refunded: 'refunded'
+};
+
 export function invalidateSmmServicesCache() {
   cachedServicesList = { all: null, enabled: null, timestamp: 0 };
 }
@@ -142,12 +164,19 @@ export class SmmService {
   }
 
   static async ensureTables(): Promise<void> {
+    if (tablesEnsuredPromise) return tablesEnsuredPromise;
+    tablesEnsuredPromise = this.runEnsureTables();
+    return tablesEnsuredPromise;
+  }
+
+  private static async runEnsureTables(): Promise<void> {
     try {
       await query(`
         CREATE TABLE IF NOT EXISTS smm_services (
           id SERIAL PRIMARY KEY,
           service_id INT UNIQUE NOT NULL,
           name TEXT NOT NULL,
+          description TEXT,
           category TEXT NOT NULL,
           type TEXT DEFAULT 'Default',
           rate_usd NUMERIC(12, 4) NOT NULL,
@@ -194,14 +223,20 @@ export class SmmService {
         )
       `).catch(() => {});
 
+      // Auto-retry + provider status sync columns
+      await query(`ALTER TABLE smm_orders ADD COLUMN IF NOT EXISTS retry_count INT DEFAULT 0`).catch(() => {});
+      await query(`ALTER TABLE smm_orders ADD COLUMN IF NOT EXISTS last_retry_at TIMESTAMP WITH TIME ZONE`).catch(() => {});
+      await query(`CREATE INDEX IF NOT EXISTS idx_smm_orders_status ON smm_orders(status, last_retry_at)`).catch(() => {});
+
       // Add high-performance indexes on smm_services
       await query(`
         CREATE INDEX IF NOT EXISTS idx_smm_services_enabled ON smm_services(is_enabled, category);
         CREATE INDEX IF NOT EXISTS idx_smm_services_cat ON smm_services(category);
       `).catch(() => {});
 
-      // Recommended services flag + per-user favorites
+      // Recommended services flag, description, + per-user favorites
       await query(`ALTER TABLE smm_services ADD COLUMN IF NOT EXISTS is_recommended BOOLEAN DEFAULT FALSE`).catch(() => {});
+      await query(`ALTER TABLE smm_services ADD COLUMN IF NOT EXISTS description TEXT`).catch(() => {});
       await query(`
         CREATE TABLE IF NOT EXISTS smm_favorites (
           id SERIAL PRIMARY KEY,
@@ -213,6 +248,7 @@ export class SmmService {
       `).catch(() => {});
       await query(`CREATE INDEX IF NOT EXISTS idx_smm_favorites_user ON smm_favorites(user_id)`).catch(() => {});
     } catch (err: any) {
+      tablesEnsuredPromise = null;
       console.warn('ensureTables non-fatal:', err.message);
     }
   }
@@ -230,53 +266,108 @@ export class SmmService {
     });
     const postData = params.toString();
 
-    return new Promise((resolve) => {
-      try {
-        const urlObj = new URL(apiUrl);
-        const isHttps = urlObj.protocol === 'https:';
-        const client = isHttps ? https : http;
+    const doRequest = (targetUrl: string, redirectsLeft: number): Promise<any> =>
+      new Promise((resolve) => {
+        try {
+          const urlObj = new URL(targetUrl);
+          const isHttps = urlObj.protocol === 'https:';
+          const client = isHttps ? https : http;
 
-        const req = client.request(
-          {
-            hostname: urlObj.hostname,
-            port: urlObj.port || (isHttps ? 443 : 80),
-            path: urlObj.pathname + (urlObj.search || ''),
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/x-www-form-urlencoded',
-              'Content-Length': Buffer.byteLength(postData),
-              'User-Agent': 'BenixSpace/2.0'
-            }
-          },
-          (res) => {
-            let body = '';
-            res.on('data', (c) => (body += c));
-            res.on('end', () => {
-              try {
-                const parsed = JSON.parse(body);
-                resolve(parsed);
-              } catch {
-                resolve({ raw: body });
+          const req = client.request(
+            {
+              hostname: urlObj.hostname,
+              port: urlObj.port || (isHttps ? 443 : 80),
+              path: urlObj.pathname + (urlObj.search || ''),
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Content-Length': Buffer.byteLength(postData),
+                'Accept': 'application/json, text/plain, */*',
+                'User-Agent': 'BenixSpace/2.0'
               }
-            });
-          }
-        );
+            },
+            (res) => {
+              const statusCode = res.statusCode || 0;
+              const location = res.headers?.location;
+              // Follow provider redirects (e.g. http->https or www/apex domain changes) and re-POST params
+              if ([301, 302, 303, 307, 308].includes(statusCode) && location && redirectsLeft > 0) {
+                res.resume();
+                try {
+                  const nextUrl = new URL(String(location), targetUrl).toString();
+                  resolve(doRequest(nextUrl, redirectsLeft - 1));
+                } catch {
+                  resolve({ error: 'Invalid redirect from SMM provider.', httpStatus: statusCode });
+                }
+                return;
+              }
 
-        req.setTimeout(10000, () => {
-          req.destroy(new Error('SMM API timeout'));
-          resolve({ error: 'SMM API connection timed out.' });
-        });
+              let body = '';
+              res.on('data', (c) => (body += c));
+              res.on('end', () => {
+                try {
+                  const parsed = JSON.parse(body);
+                  resolve(parsed);
+                } catch {
+                  console.warn(`[SMM API] Non-JSON response for action "${action}" (HTTP ${statusCode}):`, body.slice(0, 300));
+                  resolve({
+                    error: `Unexpected response from SMM provider (HTTP ${statusCode}).`,
+                    raw: body.slice(0, 1000),
+                    httpStatus: statusCode
+                  });
+                }
+              });
+            }
+          );
 
-        req.on('error', (err) => {
-          resolve({ error: err.message || 'Network error contacting SMM provider.' });
-        });
+          req.setTimeout(10000, () => {
+            req.destroy(new Error('SMM API timeout'));
+            resolve({ error: 'SMM API connection timed out.' });
+          });
 
-        req.write(postData);
-        req.end();
-      } catch (err: any) {
-        resolve({ error: err.message || 'Invalid API URL' });
-      }
-    });
+          req.on('error', (err) => {
+            resolve({ error: err.message || 'Network error contacting SMM provider.' });
+          });
+
+          req.write(postData);
+          req.end();
+        } catch (err: any) {
+          resolve({ error: err.message || 'Invalid API URL' });
+        }
+      });
+
+    return doRequest(apiUrl, 3);
+  }
+
+  private static extractProviderOrderId(res: any): string | null {
+    if (!res || typeof res !== 'object' || res.error) return null;
+    const oid = res.order;
+    if (oid === undefined || oid === null) return null;
+    const str = String(oid).trim();
+    if (!str || str === '0' || str.toLowerCase() === 'false') return null;
+    return str;
+  }
+
+  private static mapProviderStatus(rawStatus: any): string | null {
+    const raw = String(rawStatus ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!raw) return null;
+    return PROVIDER_STATUS_MAP[raw] || raw.replace(/\s+/g, '_');
+  }
+
+  private static async resolveAdminAlertEmail(): Promise<string> {
+    const envEmail = process.env.SUPERADMIN_EMAIL || process.env.DEFAULT_ADMIN_EMAIL;
+    if (envEmail && envEmail.trim()) return envEmail.trim();
+    try {
+      const adminRes = await query(
+        `SELECT email FROM core_users
+         WHERE LOWER(COALESCE(role, '')) IN ('superadmin', 'admin')
+           AND email IS NOT NULL AND email <> ''
+         ORDER BY CASE WHEN LOWER(COALESCE(role, '')) = 'superadmin' THEN 0 ELSE 1 END, created_at ASC
+         LIMIT 1`
+      );
+      const dbEmail = adminRes.rows?.[0]?.email;
+      if (dbEmail && String(dbEmail).trim()) return String(dbEmail).trim();
+    } catch {}
+    return 'benirabok@gmail.com';
   }
 
   static async alertAdminLowBalance(details: {
@@ -286,10 +377,13 @@ export class SmmService {
     chargeUsd: number;
     chargeRwf: number;
     currentBalance?: number | string;
+    reason?: string;
+    depositRequired?: boolean;
   }): Promise<void> {
-    const adminEmail = process.env.SUPERADMIN_EMAIL || 'benirabok@gmail.com';
-    const balDisplay = details.currentBalance !== undefined ? `$${details.currentBalance}` : 'low';
-    const adminMsg = `⚠️ Low SMM Follows Balance! User #${details.userId} wants to order "${details.serviceName}" costing $${details.chargeUsd} USD (${details.chargeRwf.toLocaleString()} RWF). Current SMM balance is ${balDisplay}. Please deposit funds on https://smmfollows.com immediately so the order can run.`;
+    const adminEmail = await this.resolveAdminAlertEmail();
+    const balDisplay = details.currentBalance !== undefined ? `$${details.currentBalance}` : 'unavailable';
+    const orderLabel = details.orderId ? `Order #${details.orderId}` : 'An SMM order';
+    const adminMsg = `⚠️ SMM Balance Alert! ${orderLabel} for user #${details.userId} ("${details.serviceName}") costs $${details.chargeUsd} USD (${details.chargeRwf.toLocaleString()} RWF). Current SMM balance: ${balDisplay}. Please deposit funds on https://smmfollows.com so the queued order can be placed automatically.`;
 
     await query(
       `INSERT INTO admin_notifications (type, title, message, metadata)
@@ -308,13 +402,16 @@ export class SmmService {
               A user placed a Social Media Boost order, but your balance on <strong>smmfollows.com</strong> is low or insufficient.
             </p>
             <div style="background: #1e293b; padding: 16px; border-radius: 12px; margin: 16px 0; border: 1px solid #334155;">
+              ${details.orderId ? `<p style="margin: 6px 0;"><strong>Order ID:</strong> #${details.orderId}</p>` : ''}
               <p style="margin: 6px 0;"><strong>Service:</strong> ${details.serviceName}</p>
               <p style="margin: 6px 0;"><strong>Required Cost (USD):</strong> $${details.chargeUsd}</p>
               <p style="margin: 6px 0;"><strong>Paid by User (RWF):</strong> ${details.chargeRwf.toLocaleString()} RWF (debited from user's real wallet)</p>
-              <p style="margin: 6px 0;"><strong>Order Status:</strong> Queued as <span style="color: #f59e0b; font-weight: bold;">pending_deposit</span></p>
+              <p style="margin: 6px 0;"><strong>Current SMM Balance:</strong> ${balDisplay}</p>
+              ${details.reason ? `<p style="margin: 6px 0;"><strong>Reason:</strong> ${String(details.reason).slice(0, 300)}</p>` : ''}
+              <p style="margin: 6px 0;"><strong>Order Status:</strong> Shown to user as <span style="color: #f59e0b; font-weight: bold;">Pending</span></p>
             </div>
             <p style="font-size: 14px; color: #94a3b8;">
-              Please log into <a href="https://smmfollows.com" style="color: #38bdf8;">smmfollows.com</a>, deposit funds, and BenixSpace will automatically execute the queued order.
+              Please log into <a href="https://smmfollows.com" style="color: #38bdf8;">smmfollows.com</a>, deposit funds, and BenixSpace will automatically place the queued order on the next retry check (no manual action needed).
             </p>
           </div>
         `
@@ -365,12 +462,13 @@ export class SmmService {
 
       for (const s of defaultServices) {
         const rateRwf = Math.ceil(s.rate_usd * rwfRate * (1 + markup / 100));
+        const description = `${s.name} — professional ${s.category} service delivered automatically with fast start and reliable completion.`;
         await query(
           `INSERT INTO smm_services (
-            service_id, name, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, custom_markup_percent
-          ) VALUES ($1, $2, $3, 'Default', $4, $5, $6, $7, $8, FALSE, TRUE, $9)
+            service_id, name, description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, custom_markup_percent
+          ) VALUES ($1, $2, $3, $4, 'Default', $5, $6, $7, $8, $9, FALSE, TRUE, $10)
           ON CONFLICT (service_id) DO NOTHING`,
-          [s.service_id, s.name, s.category, s.rate_usd, rateRwf, s.min, s.max, s.refill, markup]
+          [s.service_id, s.name, description, s.category, s.rate_usd, rateRwf, s.min, s.max, s.refill, markup]
         ).catch(() => {});
       }
     } catch (e: any) {
@@ -379,6 +477,7 @@ export class SmmService {
   }
 
   static async getServices(showAll: boolean = false): Promise<any[]> {
+    await this.ensureTables();
     const now = Date.now();
     if (showAll && cachedServicesList.all && now - cachedServicesList.timestamp < SERVICES_CACHE_TTL) {
       return cachedServicesList.all;
@@ -390,14 +489,14 @@ export class SmmService {
     try {
       // Query minimal required fields to ensure super-fast payload serialization
       const queryStr = showAll
-        ? 'SELECT id, service_id, name, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, is_recommended, custom_markup_percent FROM smm_services ORDER BY category ASC, rate_rwf ASC'
-        : 'SELECT id, service_id, name, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, is_recommended, custom_markup_percent FROM smm_services WHERE is_enabled = TRUE ORDER BY category ASC, rate_rwf ASC';
+        ? 'SELECT id, service_id, name, description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, is_recommended, custom_markup_percent FROM smm_services ORDER BY category ASC, rate_rwf ASC'
+        : 'SELECT id, service_id, name, description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, is_recommended, custom_markup_percent FROM smm_services WHERE is_enabled = TRUE ORDER BY category ASC, rate_rwf ASC';
       const res = await query(queryStr);
 
       if (res.rowCount === 0 && !showAll) {
         await this.ensureTables();
         await this.seedDefaultServicesIfEmpty();
-        const retryRes = await query('SELECT id, service_id, name, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, is_recommended, custom_markup_percent FROM smm_services WHERE is_enabled = TRUE ORDER BY category ASC, rate_rwf ASC');
+        const retryRes = await query('SELECT id, service_id, name, description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, is_recommended, custom_markup_percent FROM smm_services WHERE is_enabled = TRUE ORDER BY category ASC, rate_rwf ASC');
         res.rows = retryRes.rows;
       }
 
@@ -445,19 +544,21 @@ export class SmmService {
       if (!s.service || !s.name) continue;
       const rateUsd = Number(s.rate || 0);
       const rateRwf = Math.ceil(rateUsd * rwfRate * (1 + defaultMarkup / 100));
+      const description = String(s.desc ?? s.description ?? s.note ?? s.details ?? s.info ?? '').trim();
 
       await query(
         `INSERT INTO smm_services (
-          service_id, name, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, custom_markup_percent
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+          service_id, name, description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, custom_markup_percent
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         ON CONFLICT (service_id) DO UPDATE SET
           name = EXCLUDED.name,
+          description = COALESCE(NULLIF(EXCLUDED.description, ''), smm_services.description),
           category = EXCLUDED.category,
           type = EXCLUDED.type,
           rate_usd = EXCLUDED.rate_usd,
           rate_rwf = CASE 
             WHEN smm_services.custom_markup_percent IS NOT NULL 
-            THEN CEIL(EXCLUDED.rate_usd * $12 * (1 + smm_services.custom_markup_percent / 100))
+            THEN CEIL(EXCLUDED.rate_usd * $13 * (1 + smm_services.custom_markup_percent / 100))
             ELSE EXCLUDED.rate_rwf
           END,
           min_quantity = EXCLUDED.min_quantity,
@@ -468,6 +569,7 @@ export class SmmService {
         [
           Number(s.service),
           s.name,
+          description,
           s.category || 'General',
           s.type || 'Default',
           rateUsd,
@@ -606,9 +708,49 @@ export class SmmService {
       'smm',
       'smm_boost_order',
       `Social Boost: ${svc.name} (${qty.toLocaleString()})`,
-      `smm_ord_${Date.now()}`,
+      `smm_ord_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       { service_id: svc.service_id, service_name: svc.name, quantity: qty, target_link: link, charge_usd: chargeUsd }
     );
+
+    const createPendingOrder = async (details: Record<string, any>) => {
+      const ordRes = await query(
+        `INSERT INTO smm_orders (
+          user_id, service_id, service_name, category, link, quantity, charge_rwf, charge_usd, status, status_details
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending_deposit', $9) RETURNING *`,
+        [
+          userId,
+          svc.service_id,
+          svc.name,
+          svc.category,
+          link.trim(),
+          qty,
+          chargeRwf,
+          chargeUsd,
+          JSON.stringify(details)
+        ]
+      );
+      const order = ordRes.rows[0];
+
+      await this.alertAdminLowBalance({
+        orderId: order.id,
+        userId,
+        serviceName: svc.name,
+        chargeUsd,
+        chargeRwf,
+        currentBalance: details.currentBalance,
+        reason: details.reason,
+        depositRequired: true
+      });
+
+      return {
+        success: true,
+        order,
+        orderId: order.id,
+        status: 'pending_deposit',
+        displayStatus: 'Pending',
+        message: `Order #${order.id} received — Status: Pending. It will be placed automatically once the SMM provider balance is available.`
+      };
+    };
 
     // 2. Check SMM Provider USD balance
     let smmBal: any = null;
@@ -616,56 +758,32 @@ export class SmmService {
       smmBal = await this.callApi('balance');
     } catch {}
 
-    const currentUsdBal = smmBal && smmBal.balance !== undefined ? Number(smmBal.balance) : 0;
+    const balanceKnown = Boolean(
+      smmBal && !smmBal.error && smmBal.balance !== undefined && smmBal.balance !== null && Number.isFinite(Number(smmBal.balance))
+    );
+    const currentUsdBal = balanceKnown ? Number(smmBal.balance) : undefined;
 
-    // 3. If balance is low or SMM API returned error, queue order as pending_deposit & alert Admin
-    if (smmBal?.error || currentUsdBal < chargeUsd) {
-      const ordRes = await query(
-        `INSERT INTO smm_orders (
-          user_id, service_id, service_name, category, link, quantity, charge_rwf, charge_usd, status, status_details
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending_deposit', $9) RETURNING *`,
-        [
-          userId,
-          svc.service_id,
-          svc.name,
-          svc.category,
-          link.trim(),
-          qty,
-          chargeRwf,
-          chargeUsd,
-          JSON.stringify({ reason: smmBal?.error || 'insufficient_provider_balance', currentBalance: currentUsdBal })
-        ]
-      );
-
-      await this.alertAdminLowBalance({
-        orderId: ordRes.rows[0].id,
-        userId,
-        serviceName: svc.name,
-        chargeUsd,
-        chargeRwf,
+    // 3. Insufficient provider balance: queue order as pending & email admin to deposit
+    if (balanceKnown && Number(currentUsdBal) < chargeUsd) {
+      return await createPendingOrder({
+        reason: 'insufficient_provider_balance',
         currentBalance: currentUsdBal
       });
-
-      return {
-        success: true,
-        order: ordRes.rows[0],
-        status: 'pending_deposit',
-        message: 'Order received and queued. Will execute as soon as provider balance confirms.'
-      };
     }
 
-    // 4. Sufficient balance: place immediately on smmfollows.com
+    // 4. Attempt to place immediately on provider (also when balance endpoint is unavailable)
     const addRes = await this.callApi('add', {
       service: svc.service_id,
       link: link.trim(),
       quantity: qty
     });
+    const externalOrderId = this.extractProviderOrderId(addRes);
 
-    if (addRes && addRes.order) {
+    if (externalOrderId) {
       const ordRes = await query(
         `INSERT INTO smm_orders (
           user_id, service_id, service_name, category, link, quantity, charge_rwf, charge_usd, external_order_id, status, status_details
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'in_progress', $10) RETURNING *`,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'processing', $10) RETURNING *`,
         [
           userId,
           svc.service_id,
@@ -675,57 +793,325 @@ export class SmmService {
           qty,
           chargeRwf,
           chargeUsd,
-          String(addRes.order),
-          JSON.stringify(addRes)
+          externalOrderId,
+          JSON.stringify({ providerResponse: addRes, providerStatus: addRes?.status || null })
         ]
       );
+      const order = ordRes.rows[0];
       return {
         success: true,
-        order: ordRes.rows[0],
-        status: 'in_progress',
-        externalOrderId: addRes.order,
-        message: 'Order placed successfully and processing on provider network!'
+        order,
+        orderId: order.id,
+        status: 'processing',
+        externalOrderId,
+        message: `Order #${order.id} received — Status: Processing (Provider Order #${externalOrderId}).`
       };
-    } else {
-      // API call returned error or failed
-      const ordRes = await query(
-        `INSERT INTO smm_orders (
-          user_id, service_id, service_name, category, link, quantity, charge_rwf, charge_usd, status, status_details
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending_deposit', $9) RETURNING *`,
+    }
+
+    // 5. Provider rejected/did not accept the order: show Pending to the user, alert admin, auto-retry later
+    return await createPendingOrder({
+      reason: addRes?.error || 'provider_order_failed',
+      currentBalance: currentUsdBal,
+      providerBalanceError: smmBal?.error || null,
+      providerResponse: addRes || null
+    });
+  }
+
+  private static async submitOrderToProvider(ord: any): Promise<{ success: boolean; externalOrderId?: string; error?: string }> {
+    const addRes = await this.callApi('add', {
+      service: ord.service_id,
+      link: ord.link,
+      quantity: ord.quantity
+    });
+    const externalOrderId = this.extractProviderOrderId(addRes);
+
+    if (externalOrderId) {
+      await query(
+        `UPDATE smm_orders
+         SET external_order_id = $1,
+             status = 'processing',
+             retry_count = COALESCE(retry_count, 0) + 1,
+             last_retry_at = CURRENT_TIMESTAMP,
+             status_details = (CASE WHEN status_details IS NULL OR jsonb_typeof(status_details) <> 'object' THEN '{}'::jsonb ELSE status_details END) || $2::jsonb,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $3`,
         [
-          userId,
-          svc.service_id,
-          svc.name,
-          svc.category,
-          link.trim(),
-          qty,
-          chargeRwf,
-          chargeUsd,
-          JSON.stringify(addRes || {})
+          externalOrderId,
+          JSON.stringify({
+            providerResponse: addRes,
+            providerStatus: addRes?.status || null,
+            placedByAutoRetry: true,
+            lastError: null
+          }),
+          ord.id
         ]
       );
+      return { success: true, externalOrderId };
+    }
 
-      await this.alertAdminLowBalance({
-        orderId: ordRes.rows[0].id,
-        userId,
-        serviceName: svc.name,
-        chargeUsd,
-        chargeRwf,
-        currentBalance: currentUsdBal
-      });
+    const errMsg = addRes?.error || (addRes?.raw ? 'Unexpected response from SMM provider.' : 'Provider did not accept order.');
+    await query(
+      `UPDATE smm_orders
+       SET retry_count = COALESCE(retry_count, 0) + 1,
+           last_retry_at = CURRENT_TIMESTAMP,
+           status_details = (CASE WHEN status_details IS NULL OR jsonb_typeof(status_details) <> 'object' THEN '{}'::jsonb ELSE status_details END) || $1::jsonb,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2`,
+      [
+        JSON.stringify({
+          lastError: errMsg,
+          lastAttemptAt: new Date().toISOString(),
+          providerResponse: addRes || null
+        }),
+        ord.id
+      ]
+    ).catch(() => {});
 
-      return {
-        success: true,
-        order: ordRes.rows[0],
-        status: 'pending_deposit',
-        message: 'Order received and queued for execution.'
-      };
+    return { success: false, error: errMsg };
+  }
+
+  /**
+   * Automatically retries orders that are waiting on provider balance / provider acceptance.
+   * Runs from background scheduler, cron endpoint, and on user/admin order refreshes.
+   */
+  static async processPendingOrders(options: { userId?: string; limit?: number } = {}): Promise<{
+    success: boolean;
+    attempted: number;
+    placed: number;
+    failed: number;
+    skipped: number;
+    balance?: number | null;
+  }> {
+    await this.ensureTables();
+    if (pendingSweepInFlight) {
+      return { success: true, attempted: 0, placed: 0, failed: 0, skipped: 0 };
+    }
+    pendingSweepInFlight = true;
+    const deadline = Date.now() + 45_000;
+
+    try {
+      const limit = Math.max(1, Math.min(Number(options.limit) || 20, 50));
+      const params: any[] = [];
+      let where = `status IN ('pending_deposit', 'pending')
+        AND (external_order_id IS NULL OR external_order_id = '')
+        AND (last_retry_at IS NULL OR last_retry_at < CURRENT_TIMESTAMP - INTERVAL '30 seconds')`;
+      if (options.userId) {
+        params.push(options.userId);
+        where += ` AND user_id = $${params.length}`;
+      }
+      params.push(limit);
+
+      const pending = await query(
+        `SELECT * FROM smm_orders WHERE ${where} ORDER BY created_at ASC LIMIT $${params.length}`,
+        params
+      );
+      if (!pending.rowCount) {
+        return { success: true, attempted: 0, placed: 0, failed: 0, skipped: 0 };
+      }
+
+      let providerBalance: number | null = null;
+      let balanceKnown = false;
+      try {
+        const balRes = await this.callApi('balance');
+        if (balRes && !balRes.error && balRes.balance !== undefined && balRes.balance !== null && Number.isFinite(Number(balRes.balance))) {
+          providerBalance = Number(balRes.balance);
+          balanceKnown = true;
+        }
+      } catch {}
+
+      let remaining = balanceKnown ? providerBalance : null;
+      let attempted = 0;
+      let placed = 0;
+      let failed = 0;
+      let skipped = 0;
+
+      for (const ord of pending.rows) {
+        if (Date.now() > deadline) {
+          skipped++;
+          continue;
+        }
+        const cost = Number(ord.charge_usd || 0);
+        if (balanceKnown && remaining !== null && cost > remaining) {
+          skipped++;
+          continue;
+        }
+
+        // Atomically claim the order so concurrent processes do not submit it twice
+        const claim = await query(
+          `UPDATE smm_orders
+           SET last_retry_at = CURRENT_TIMESTAMP
+           WHERE id = $1
+             AND status IN ('pending_deposit', 'pending')
+             AND (external_order_id IS NULL OR external_order_id = '')
+             AND (last_retry_at IS NULL OR last_retry_at < CURRENT_TIMESTAMP - INTERVAL '30 seconds')
+           RETURNING *`,
+          [ord.id]
+        );
+        if (!claim.rowCount) {
+          skipped++;
+          continue;
+        }
+
+        attempted++;
+        const res = await this.submitOrderToProvider(claim.rows[0]);
+        if (res.success) {
+          placed++;
+          if (remaining !== null) remaining = Math.max(0, remaining - cost);
+        } else {
+          failed++;
+          const err = String(res.error || '').toLowerCase();
+          if (err.includes('insufficient') || err.includes('not enough') || err.includes('balance') || err.includes('funds')) {
+            break;
+          }
+        }
+      }
+
+      return { success: true, attempted, placed, failed, skipped, balance: remaining };
+    } finally {
+      pendingSweepInFlight = false;
+    }
+  }
+
+  /**
+   * Syncs real provider statuses for submitted orders via the SMM API status action.
+   */
+  static async refreshOrderStatuses(options: { userId?: string; limit?: number; force?: boolean } = {}): Promise<{
+    success: boolean;
+    checked: number;
+    updated: number;
+  }> {
+    await this.ensureTables();
+    if (statusSyncInFlight) {
+      return { success: true, checked: 0, updated: 0 };
+    }
+    statusSyncInFlight = true;
+    const deadline = Date.now() + 45_000;
+
+    try {
+      const limit = Math.max(1, Math.min(Number(options.limit) || 15, 50));
+      const params: any[] = [];
+      let where = `external_order_id IS NOT NULL AND external_order_id <> ''
+        AND LOWER(COALESCE(status, '')) NOT IN ('completed', 'partial', 'canceled', 'cancelled', 'refunded')`;
+      if (!options.force) {
+        where += ` AND (updated_at IS NULL OR updated_at < CURRENT_TIMESTAMP - INTERVAL '20 seconds')`;
+      }
+      if (options.userId) {
+        params.push(options.userId);
+        where += ` AND user_id = $${params.length}`;
+      }
+      params.push(limit);
+
+      const rowsRes = await query(
+        `SELECT * FROM smm_orders WHERE ${where} ORDER BY updated_at ASC NULLS FIRST LIMIT $${params.length}`,
+        params
+      );
+
+      let updated = 0;
+      for (const ord of rowsRes.rows) {
+        if (Date.now() > deadline) break;
+        const statusRes = await this.callApi('status', { order: ord.external_order_id });
+        if (!statusRes || statusRes.error || typeof statusRes !== 'object') {
+          await query('UPDATE smm_orders SET updated_at = CURRENT_TIMESTAMP WHERE id = $1', [ord.id]).catch(() => {});
+          continue;
+        }
+
+        const rawStatus = statusRes.status ?? statusRes.Status ?? '';
+        const mappedStatus = this.mapProviderStatus(rawStatus);
+        if (!mappedStatus) {
+          await query('UPDATE smm_orders SET updated_at = CURRENT_TIMESTAMP WHERE id = $1', [ord.id]).catch(() => {});
+          continue;
+        }
+
+        const detailsPatch: Record<string, any> = {
+          providerStatus: String(rawStatus),
+          lastStatusSyncAt: new Date().toISOString()
+        };
+        if (statusRes.start_count !== undefined) detailsPatch.start_count = statusRes.start_count;
+        if (statusRes.remains !== undefined) detailsPatch.remains = statusRes.remains;
+        if (statusRes.charge !== undefined) detailsPatch.charge = statusRes.charge;
+
+        await query(
+          `UPDATE smm_orders
+           SET status = $1,
+               status_details = (CASE WHEN status_details IS NULL OR jsonb_typeof(status_details) <> 'object' THEN '{}'::jsonb ELSE status_details END) || $2::jsonb,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $3`,
+          [mappedStatus, JSON.stringify(detailsPatch), ord.id]
+        );
+        if (mappedStatus !== ord.status) updated++;
+      }
+
+      return { success: true, checked: rowsRes.rows.length, updated };
+    } finally {
+      statusSyncInFlight = false;
+    }
+  }
+
+  static async runMaintenance(): Promise<any> {
+    const pending = await this.processPendingOrders({ limit: 20 });
+    const statuses = await this.refreshOrderStatuses({ limit: 20 });
+    return { pending, statuses };
+  }
+
+  static async syncAllOrdersForAdmin(): Promise<any> {
+    const pending = await this.processPendingOrders({ limit: 20 });
+    const statuses = await this.refreshOrderStatuses({ limit: 50, force: true });
+    return { pending, statuses };
+  }
+
+  static async syncSingleOrderStatus(orderId: number | string): Promise<{ success: boolean; status: string; providerStatus?: string }> {
+    await this.ensureTables();
+    const ordRes = await query('SELECT * FROM smm_orders WHERE id = $1', [orderId]);
+    if (ordRes.rowCount === 0) throw new Error('Order not found');
+    const ord = ordRes.rows[0];
+    if (!ord.external_order_id) {
+      throw new Error('Order has not been submitted to the provider yet.');
+    }
+
+    const statusRes = await this.callApi('status', { order: ord.external_order_id });
+    if (!statusRes || statusRes.error || typeof statusRes !== 'object') {
+      throw new Error(statusRes?.error || 'Unable to fetch provider status.');
+    }
+    const rawStatus = statusRes.status ?? statusRes.Status ?? '';
+    const mappedStatus = this.mapProviderStatus(rawStatus);
+    if (!mappedStatus) throw new Error('Provider returned an unknown status.');
+
+    const detailsPatch: Record<string, any> = {
+      providerStatus: String(rawStatus),
+      lastStatusSyncAt: new Date().toISOString()
+    };
+    if (statusRes.start_count !== undefined) detailsPatch.start_count = statusRes.start_count;
+    if (statusRes.remains !== undefined) detailsPatch.remains = statusRes.remains;
+    if (statusRes.charge !== undefined) detailsPatch.charge = statusRes.charge;
+
+    await query(
+      `UPDATE smm_orders
+       SET status = $1,
+           status_details = (CASE WHEN status_details IS NULL OR jsonb_typeof(status_details) <> 'object' THEN '{}'::jsonb ELSE status_details END) || $2::jsonb,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $3`,
+      [mappedStatus, JSON.stringify(detailsPatch), ord.id]
+    );
+
+    return { success: true, status: mappedStatus, providerStatus: String(rawStatus) };
+  }
+
+  private static async maybeRunUserMaintenance(userId: string, maxAgeMs = 20000): Promise<void> {
+    const lastRun = userMaintenanceAt.get(String(userId)) || 0;
+    if (Date.now() - lastRun < maxAgeMs) return;
+    userMaintenanceAt.set(String(userId), Date.now());
+    try {
+      await this.processPendingOrders({ userId, limit: 5 });
+      await this.refreshOrderStatuses({ userId, limit: 5 });
+    } catch (err: any) {
+      console.warn('SMM user maintenance non-fatal:', err?.message);
     }
   }
 
   static async getUserOrders(userId: string): Promise<any[]> {
     await this.ensureTables();
     try {
+      await this.maybeRunUserMaintenance(userId);
       const res = await query('SELECT * FROM smm_orders WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50', [userId]);
       return res.rows;
     } catch {
@@ -741,9 +1127,9 @@ export class SmmService {
         FROM smm_orders o 
         LEFT JOIN core_users u ON o.user_id = u.id 
         ORDER BY o.created_at DESC 
-        LIMIT 100
+        LIMIT 200
       `);
-      const pRes = await query("SELECT COUNT(*) as count FROM smm_orders WHERE status = 'pending_deposit'");
+      const pRes = await query("SELECT COUNT(*) as count FROM smm_orders WHERE LOWER(COALESCE(status, '')) IN ('pending_deposit', 'pending')");
       return {
         orders: ordRes.rows,
         pendingCount: Number(pRes.rows[0]?.count || 0)
@@ -759,21 +1145,15 @@ export class SmmService {
     if (ordRes.rowCount === 0) throw new Error('Order not found');
 
     const ord = ordRes.rows[0];
-    const addRes = await this.callApi('add', {
-      service: ord.service_id,
-      link: ord.link,
-      quantity: ord.quantity
-    });
-
-    if (addRes && addRes.order) {
-      await query(
-        "UPDATE smm_orders SET external_order_id = $1, status = 'in_progress', status_details = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3",
-        [String(addRes.order), JSON.stringify(addRes), orderId]
-      );
-      return { success: true, message: `Order #${orderId} submitted to provider as #${addRes.order}!` };
-    } else {
-      throw new Error(addRes?.error || 'Provider rejected order submission. Check balance or credentials.');
+    if (ord.external_order_id) {
+      return { success: true, message: `Order #${orderId} was already submitted to provider as #${ord.external_order_id}.` };
     }
+
+    const res = await this.submitOrderToProvider(ord);
+    if (res.success) {
+      return { success: true, message: `Order #${orderId} submitted to provider as #${res.externalOrderId}!` };
+    }
+    throw new Error(res.error || 'Provider rejected order submission. Check balance or credentials.');
   }
 
   static async getNotifications(): Promise<any[]> {

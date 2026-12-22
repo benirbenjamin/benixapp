@@ -47,6 +47,33 @@ import {
   Star
 } from 'lucide-react';
 
+const getSmmOrderStatusInfo = (status?: string): { label: string; className: string } => {
+  const s = String(status || '').toLowerCase().trim();
+  if (s === 'pending_deposit' || s === 'pending') {
+    return { label: 'Pending', className: 'bg-amber-500/20 text-amber-300 border border-amber-500/30' };
+  }
+  if (s === 'processing') {
+    return { label: 'Processing', className: 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30' };
+  }
+  if (s === 'in_progress' || s === 'inprogress') {
+    return { label: 'In Progress', className: 'bg-blue-500/20 text-blue-300 border border-blue-500/30' };
+  }
+  if (s === 'completed') {
+    return { label: 'Completed', className: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' };
+  }
+  if (s === 'partial') {
+    return { label: 'Partial', className: 'bg-orange-500/20 text-orange-300 border border-orange-500/30' };
+  }
+  if (s === 'canceled' || s === 'cancelled') {
+    return { label: 'Canceled', className: 'bg-rose-500/20 text-rose-300 border border-rose-500/30' };
+  }
+  if (s === 'refunded') {
+    return { label: 'Refunded', className: 'bg-purple-500/20 text-purple-300 border border-purple-500/30' };
+  }
+  const fallback = s ? s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Pending';
+  return { label: fallback, className: 'bg-slate-800 text-slate-400' };
+};
+
 export const DashboardPage: React.FC = () => {
   const { user, wallet, token, refreshWallet, updatePreferences, updateProfilePhoto } = useAuth();
   const { formatAmount } = useCurrency();
@@ -383,6 +410,8 @@ export const DashboardPage: React.FC = () => {
   const [myBoostOrders, setMyBoostOrders] = useState<any[]>([]);
   const [myOrdersLoading, setMyOrdersLoading] = useState(false);
   const [smmProviderBalance, setSmmProviderBalance] = useState<number | null>(null);
+  const [rebuyingOrderId, setRebuyingOrderId] = useState<number | null>(null);
+  const [myOrdersMessage, setMyOrdersMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const smmPlatformList = useMemo(() => {
     const plats = Array.from(new Set(smmServices.map((s) => s.platform || 'Other Services'))).filter(Boolean);
@@ -415,6 +444,7 @@ export const DashboardPage: React.FC = () => {
         const q = smmSearch.toLowerCase();
         return (
           (s.name || '').toLowerCase().includes(q) ||
+          (s.description || '').toLowerCase().includes(q) ||
           (s.subcategory || '').toLowerCase().includes(q) ||
           (s.category || '').toLowerCase().includes(q) ||
           (s.platform || '').toLowerCase().includes(q) ||
@@ -480,11 +510,11 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
-  const loadMyBoostOrders = async () => {
-    const authToken = token || localStorage.getItem('token');
+  const loadMyBoostOrders = async (silent = false) => {
+    const authToken = token || localStorage.getItem('token') || localStorage.getItem('benix_auth_token');
     if (!authToken) return;
     try {
-      setMyOrdersLoading(true);
+      if (!silent) setMyOrdersLoading(true);
       const res = await fetch('/api/smm/orders/my', {
         headers: { Authorization: `Bearer ${authToken}` }
       });
@@ -495,7 +525,7 @@ export const DashboardPage: React.FC = () => {
     } catch (e) {
       console.warn('Failed to load my boost orders:', e);
     } finally {
-      setMyOrdersLoading(false);
+      if (!silent) setMyOrdersLoading(false);
     }
   };
 
@@ -520,12 +550,76 @@ export const DashboardPage: React.FC = () => {
       loadMyBoostOrders();
       loadSmmBalanceIfAdmin();
     }
-  }, [activeTab]);
+  }, [activeTab, token]);
+
+  // Keep order statuses fresh while viewing the Social Boost tab
+  useEffect(() => {
+    if (activeTab !== 'smm') return;
+    const intervalId = setInterval(() => {
+      loadMyBoostOrders(true);
+    }, 20000);
+    return () => clearInterval(intervalId);
+  }, [activeTab, token]);
+
+  const handleRebuyBoostOrder = async (ord: any) => {
+    const authToken = token || localStorage.getItem('token') || localStorage.getItem('benix_auth_token');
+    if (!authToken) {
+      alert('Please log in to rebuy this order.');
+      return;
+    }
+
+    const service = smmServices.find((s: any) => Number(s.service_id) === Number(ord.service_id));
+    if (!service) {
+      setMyOrdersMessage({ type: 'error', text: `The service for order #${ord.id} is no longer available. Please choose another service.` });
+      return;
+    }
+
+    const estCost = Math.ceil(Number(service.rate_rwf) * (Number(ord.quantity) / 1000));
+    const confirmed = window.confirm(
+      `Rebuy order #${ord.id}?\n\n${ord.service_name}\nQuantity: ${Number(ord.quantity).toLocaleString()}\nLink: ${ord.link}\n\nEstimated cost: ${estCost.toLocaleString()} RWF`
+    );
+    if (!confirmed) return;
+
+    setRebuyingOrderId(ord.id);
+    setMyOrdersMessage(null);
+    setSelectedService(service);
+    setBoostLink(ord.link);
+    setBoostQuantity(Number(ord.quantity));
+    setBoostOrderError('');
+    setBoostOrderSuccess('');
+
+    try {
+      const res = await fetch('/api/smm/order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({
+          serviceId: ord.service_id,
+          link: ord.link,
+          quantity: Number(ord.quantity)
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setMyOrdersMessage({ type: 'success', text: data.message || `Rebuy order #${data.order?.id} placed.` });
+        refreshWallet();
+        await loadMyBoostOrders(true);
+      } else {
+        setMyOrdersMessage({ type: 'error', text: data.error || 'Could not rebuy this order.' });
+      }
+    } catch (err: any) {
+      setMyOrdersMessage({ type: 'error', text: err.message || 'Connection error.' });
+    } finally {
+      setRebuyingOrderId(null);
+    }
+  };
 
   const handlePlaceBoostOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedService) return;
-    const authToken = token || localStorage.getItem('token');
+    const authToken = token || localStorage.getItem('token') || localStorage.getItem('benix_auth_token');
     if (!authToken) {
       alert('Please log in to place an order.');
       return;
@@ -571,12 +665,13 @@ export const DashboardPage: React.FC = () => {
 
       const data = await res.json();
       if (res.ok && data.success) {
-        setBoostOrderSuccess(data.message || '🚀 Order placed successfully!');
+        setBoostOrderSuccess(data.message || `Order #${data.order?.id} received.`);
+        setMyOrdersMessage(null);
         setBoostLink('');
         refreshWallet();
-        loadMyBoostOrders();
+        await loadMyBoostOrders(true);
       } else {
-        setBoostOrderError(data.error || 'Failed to place order. Please check your balance or contact admin.');
+        setBoostOrderError(data.error || 'Could not place order. Please check your balance or contact admin.');
       }
     } catch (err: any) {
       setBoostOrderError(err.message || 'Connection error.');
@@ -1465,9 +1560,14 @@ export const DashboardPage: React.FC = () => {
                                   ID: {svc.service_id}
                                 </span>
                               </div>
-                              <h4 className="text-xs font-bold text-white truncate" title={svc.name}>
+                              <h4 className="text-sm font-black text-white leading-snug break-words" title={svc.name}>
                                 {svc.name}
                               </h4>
+                              {svc.description && (
+                                <p className="text-[11px] text-slate-400 leading-relaxed whitespace-pre-line break-words" title={svc.description}>
+                                  {svc.description}
+                                </p>
+                              )}
                               <p className="text-[10px] text-slate-400">
                                 Min: {svc.min_quantity?.toLocaleString()} | Max: {svc.max_quantity?.toLocaleString()}
                               </p>
@@ -1518,7 +1618,7 @@ export const DashboardPage: React.FC = () => {
                 <div className="p-6 rounded-3xl bg-[#121824] border border-slate-800 shadow-xl space-y-5 sticky top-24">
                   <div className="border-b border-slate-800 pb-3">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 block">Configure Boost</span>
-                    <h3 className="text-base font-black text-white mt-0.5 truncate">
+                    <h3 className="text-base font-black text-white mt-0.5 leading-snug break-words">
                       {selectedService?.name || 'Select a service'}
                     </h3>
                     {selectedService && (
@@ -1530,6 +1630,11 @@ export const DashboardPage: React.FC = () => {
                           </span>
                         )}
                       </div>
+                    )}
+                    {selectedService?.description && (
+                      <p className="mt-2 text-[11px] text-slate-400 leading-relaxed whitespace-pre-line break-words">
+                        {selectedService.description}
+                      </p>
                     )}
                   </div>
 
@@ -1634,13 +1739,28 @@ export const DashboardPage: React.FC = () => {
                   <h3 className="text-base font-black text-white">My Boost Orders History</h3>
                 </div>
                 <button
-                  onClick={loadMyBoostOrders}
+                  onClick={() => loadMyBoostOrders()}
                   disabled={myOrdersLoading}
                   className="px-3 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition-all"
                 >
                   {myOrdersLoading ? 'Refreshing...' : 'Refresh'}
                 </button>
               </div>
+
+              {myOrdersMessage && (
+                <div className={`p-3.5 rounded-2xl border text-xs flex items-center gap-2 animate-fade-in ${
+                  myOrdersMessage.type === 'success'
+                    ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-200'
+                    : 'bg-red-950/70 border-red-500/40 text-red-200'
+                }`}>
+                  {myOrdersMessage.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                  )}
+                  <span>{myOrdersMessage.text}</span>
+                </div>
+              )}
 
               {myBoostOrders.length === 0 ? (
                 <div className="py-8 text-center text-slate-400 text-xs">
@@ -1658,41 +1778,52 @@ export const DashboardPage: React.FC = () => {
                         <th className="p-3">Total Paid</th>
                         <th className="p-3">Status</th>
                         <th className="p-3">Date</th>
+                        <th className="p-3">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60">
-                      {myBoostOrders.map((ord) => (
-                        <tr key={ord.id} className="hover:bg-slate-800/30 transition-colors">
-                          <td className="p-3 font-mono text-[11px] text-slate-400">#{ord.id}</td>
-                          <td className="p-3 font-bold text-white max-w-xs truncate" title={ord.service_name}>
-                            {ord.service_name}
-                          </td>
-                          <td className="p-3 max-w-xs truncate text-blue-400" title={ord.link}>
-                            <a href={ord.link} target="_blank" rel="noreferrer" className="hover:underline flex items-center gap-1">
-                              <span className="truncate">{ord.link}</span>
-                              <ExternalLink className="w-3 h-3 shrink-0" />
-                            </a>
-                          </td>
-                          <td className="p-3 font-mono font-bold text-white">{ord.quantity.toLocaleString()}</td>
-                          <td className="p-3 font-mono text-emerald-400 font-bold">{Number(ord.charge_rwf).toLocaleString()} RWF</td>
-                          <td className="p-3">
-                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                              ord.status === 'completed'
-                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                                : ord.status === 'in_progress'
-                                ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
-                                : ord.status === 'pending_deposit'
-                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                                : 'bg-slate-800 text-slate-400'
-                            }`}>
-                              {ord.status === 'pending_deposit' ? 'Processing / Queued' : ord.status}
-                            </span>
-                          </td>
-                          <td className="p-3 text-[11px] text-slate-400">
-                            {new Date(ord.created_at).toLocaleDateString()}
-                          </td>
-                        </tr>
-                      ))}
+                      {myBoostOrders.map((ord) => {
+                        const statusInfo = getSmmOrderStatusInfo(ord.status);
+                        return (
+                          <tr key={ord.id} className="hover:bg-slate-800/30 transition-colors">
+                            <td className="p-3 font-mono text-[11px] text-slate-300">
+                              <span className="font-black text-white block">#{ord.id}</span>
+                              {ord.external_order_id && (
+                                <span className="block text-[10px] text-slate-400">Provider #{ord.external_order_id}</span>
+                              )}
+                            </td>
+                            <td className="p-3 font-bold text-white max-w-xs truncate" title={ord.service_name}>
+                              {ord.service_name}
+                            </td>
+                            <td className="p-3 max-w-xs truncate text-blue-400" title={ord.link}>
+                              <a href={ord.link} target="_blank" rel="noreferrer" className="hover:underline flex items-center gap-1">
+                                <span className="truncate">{ord.link}</span>
+                                <ExternalLink className="w-3 h-3 shrink-0" />
+                              </a>
+                            </td>
+                            <td className="p-3 font-mono font-bold text-white">{Number(ord.quantity).toLocaleString()}</td>
+                            <td className="p-3 font-mono text-emerald-400 font-bold">{Number(ord.charge_rwf).toLocaleString()} RWF</td>
+                            <td className="p-3">
+                              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${statusInfo.className}`}>
+                                {statusInfo.label}
+                              </span>
+                            </td>
+                            <td className="p-3 text-[11px] text-slate-400">
+                              {new Date(ord.created_at).toLocaleDateString()}
+                            </td>
+                            <td className="p-3">
+                              <button
+                                type="button"
+                                onClick={() => handleRebuyBoostOrder(ord)}
+                                disabled={rebuyingOrderId === ord.id}
+                                className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold text-[11px] transition-all active:scale-95 disabled:opacity-50 whitespace-nowrap"
+                              >
+                                {rebuyingOrderId === ord.id ? 'Placing...' : 'Rebuy'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

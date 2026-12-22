@@ -8573,6 +8573,24 @@ app.get('/api/smm/orders/all', authenticateToken, requireAdminRole, async (req: 
   }
 });
 
+app.post('/api/smm/orders/sync', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
+  try {
+    const result = await SmmService.syncAllOrdersForAdmin();
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/smm/orders/:id/sync', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
+  try {
+    const result = await SmmService.syncSingleOrderStatus(String(req.params.id));
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 app.post('/api/smm/orders/:id/retry', authenticateToken, requireAdminRole, async (req: AuthenticatedRequest, res) => {
   try {
     const result = await SmmService.retryPendingOrder(String(req.params.id));
@@ -11380,10 +11398,38 @@ async function runReengagementHandler(req: any, res: any) {
 app.get('/api/cron/reengagement', runReengagementHandler);
 app.post('/api/cron/reengagement', runReengagementHandler);
 
+async function runSmmCronHandler(req: any, res: any) {
+  const expected = process.env.CRON_SECRET || process.env.JWT_SECRET;
+  const authHeader = String(req.headers.authorization || '');
+  const provided =
+    req.headers['x-cron-secret'] ||
+    (authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '') ||
+    req.query?.secret;
+  const isVercelCron = Boolean(req.headers['x-vercel-cron']);
+
+  if (!isVercelCron && (!expected || provided !== expected)) {
+    return res.status(401).json({ success: false, error: 'Unauthorized cron request.' });
+  }
+
+  try {
+    const result = await SmmService.runMaintenance();
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+app.get('/api/cron/smm', runSmmCronHandler);
+app.post('/api/cron/smm', runSmmCronHandler);
+
 // Opportunistic scheduler for long-running servers; Vercel should use its cron config
 if (!process.env.VERCEL) {
   setTimeout(() => { processReengagementEmails(25).catch(() => {}); }, 15000);
   setInterval(() => { processReengagementEmails(25).catch(() => {}); }, 6 * 60 * 60 * 1000);
+
+  // Auto-retry queued SMM orders + keep provider statuses fresh
+  setTimeout(() => { SmmService.runMaintenance().catch(() => {}); }, 20000);
+  setInterval(() => { SmmService.runMaintenance().catch(() => {}); }, 2 * 60 * 1000);
 }
 
 app.get('/api/admin/analytics', authenticateToken, requireAdminRole, async (req, res) => {
@@ -11900,7 +11946,7 @@ app.get('/api/admin/badges', authenticateToken, requireAdminRole, async (req: Au
       count(`SELECT COUNT(*)::int as count FROM articles WHERE (is_user_submission = true OR status = 'pending_review') AND created_at > $1`, [blogSince]),
       count(`SELECT COUNT(*)::int as count FROM articles WHERE status = 'pending_review'`, []),
       count(`SELECT COUNT(*)::int as count FROM core_custom_ads WHERE LOWER(COALESCE(status,'')) = 'pending' AND created_at > $1`, [adsSince]),
-      count(`SELECT COUNT(*)::int as count FROM smm_orders WHERE LOWER(COALESCE(status,'')) = 'pending' AND created_at > $1`, [smmSince]),
+      count(`SELECT COUNT(*)::int as count FROM smm_orders WHERE LOWER(COALESCE(status,'')) IN ('pending', 'pending_deposit') AND created_at > $1`, [smmSince]),
       count(`SELECT COUNT(*)::int as count FROM contact_messages WHERE COALESCE(is_read, false) = false AND created_at > $1`, [msgSince]),
       count(`SELECT COUNT(*)::int as count FROM core_withdrawals WHERE LOWER(COALESCE(status,'')) = 'pending'`, []),
       count(`SELECT COUNT(*)::int as count FROM wallet_manual_deposits WHERE LOWER(COALESCE(status,'')) = 'pending'`, []),
