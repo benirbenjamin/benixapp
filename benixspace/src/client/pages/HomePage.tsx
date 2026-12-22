@@ -1783,7 +1783,7 @@ export const HomePage: React.FC = () => {
                             clientId="ca-pub-4078466828008985"
                             format="rectangle"
                             responsive={true}
-                            timeoutMs={6000}
+                            timeoutMs={12000}
                             onStatusChange={(status) => {
                               if (status === 'unfilled') {
                                 const fallbackCustom = getEffectiveCustomAd(customAds, activeStoryIndex || 0);
@@ -2031,7 +2031,7 @@ export const HomePage: React.FC = () => {
                           minHeight={50}
                           maxHeight={55}
                           creatorName={currentStory.authorName || 'Creator'}
-                          timeoutMs={5000}
+                          timeoutMs={12000}
                           fallback={
                             <div className="w-full h-[50px] rounded-xl bg-slate-900/60 border border-slate-800/80" />
                           }

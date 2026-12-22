@@ -52,19 +52,10 @@ export const AdSenseUnit: React.FC<AdSenseUnitProps> = ({
     setIsUnfilled(false);
     setHasLoaded(false);
 
-    // Timeout guard: If Google AdSense has not rendered filled content within timeoutMs, trigger fallback
-    const timer = setTimeout(() => {
+    const inspectAd = () => {
       const ins = insRef.current;
-      if (!ins) return;
-
+      if (!ins) return { status: null as string | null, hasRealContent: false };
       const status = ins.getAttribute('data-ad-status');
-      if (status === 'filled') {
-        setIsUnfilled(false);
-        setHasLoaded(true);
-        onStatusChange?.('filled');
-        return;
-      }
-
       const iframe = ins.querySelector('iframe');
       const hasRealContent = Boolean(
         iframe &&
@@ -73,16 +64,37 @@ export const AdSenseUnit: React.FC<AdSenseUnitProps> = ({
               iframe.contentDocument.body &&
               iframe.contentDocument.body.children.length > 0))
       );
+      return { status, hasRealContent };
+    };
 
-      if (status === 'unfilled' || !hasRealContent) {
-        setIsUnfilled(true);
-        onStatusChange?.('unfilled');
-      } else {
+    // First check: mark filled quickly if content already rendered, but do NOT give
+    // up on Google while the ad request is still pending.
+    const timer = setTimeout(() => {
+      const { status, hasRealContent } = inspectAd();
+      if (status === 'filled' || hasRealContent) {
         setIsUnfilled(false);
         setHasLoaded(true);
         onStatusChange?.('filled');
+        return;
+      }
+      if (status === 'unfilled') {
+        setIsUnfilled(true);
+        onStatusChange?.('unfilled');
       }
     }, timeoutMs);
+
+    // Extended guard: only after a much longer window do we collapse a slow/unresponsive unit.
+    const extendedTimer = setTimeout(() => {
+      const { status, hasRealContent } = inspectAd();
+      if (status === 'filled' || hasRealContent) {
+        setIsUnfilled(false);
+        setHasLoaded(true);
+        onStatusChange?.('filled');
+        return;
+      }
+      setIsUnfilled(true);
+      onStatusChange?.('unfilled');
+    }, Math.max(timeoutMs * 3, 18000));
 
     // MutationObserver to track Google AdSense status changes
     const observer = new MutationObserver(() => {
@@ -119,6 +131,7 @@ export const AdSenseUnit: React.FC<AdSenseUnitProps> = ({
 
     return () => {
       clearTimeout(timer);
+      clearTimeout(extendedTimer);
       observer.disconnect();
     };
   }, [slot, clientId, timeoutMs]);
