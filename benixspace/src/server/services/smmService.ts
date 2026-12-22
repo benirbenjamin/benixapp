@@ -236,7 +236,11 @@ export class SmmService {
 
       // Recommended services flag, description, + per-user favorites
       await query(`ALTER TABLE smm_services ADD COLUMN IF NOT EXISTS is_recommended BOOLEAN DEFAULT FALSE`).catch(() => {});
-      await query(`ALTER TABLE smm_services ADD COLUMN IF NOT EXISTS description TEXT`).catch(() => {});
+      try {
+        await query(`ALTER TABLE smm_services ADD COLUMN IF NOT EXISTS description TEXT`);
+      } catch (descErr: any) {
+        console.warn('Could not add smm_services.description column:', descErr?.message);
+      }
       await query(`
         CREATE TABLE IF NOT EXISTS smm_favorites (
           id SERIAL PRIMARY KEY,
@@ -460,19 +464,70 @@ export class SmmService {
         { service_id: 701, name: 'Spotify Music Plays (Royalties Eligible Streams)', category: 'Music & Audio', rate_usd: 1.80, min: 500, max: 100000, refill: true }
       ];
 
+      const hasDescription = await this.hasDescriptionColumn();
       for (const s of defaultServices) {
         const rateRwf = Math.ceil(s.rate_usd * rwfRate * (1 + markup / 100));
         const description = `${s.name} — professional ${s.category} service delivered automatically with fast start and reliable completion.`;
-        await query(
-          `INSERT INTO smm_services (
-            service_id, name, description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, custom_markup_percent
-          ) VALUES ($1, $2, $3, $4, 'Default', $5, $6, $7, $8, $9, FALSE, TRUE, $10)
-          ON CONFLICT (service_id) DO NOTHING`,
-          [s.service_id, s.name, description, s.category, s.rate_usd, rateRwf, s.min, s.max, s.refill, markup]
-        ).catch(() => {});
+        try {
+          if (hasDescription) {
+            await query(
+              `INSERT INTO smm_services (
+                service_id, name, description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, custom_markup_percent
+              ) VALUES ($1, $2, $3, $4, 'Default', $5, $6, $7, $8, $9, FALSE, TRUE, $10)
+              ON CONFLICT (service_id) DO NOTHING`,
+              [s.service_id, s.name, description, s.category, s.rate_usd, rateRwf, s.min, s.max, s.refill, markup]
+            );
+          } else {
+            await query(
+              `INSERT INTO smm_services (
+                service_id, name, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, custom_markup_percent
+              ) VALUES ($1, $2, $3, 'Default', $4, $5, $6, $7, $8, FALSE, TRUE, $9)
+              ON CONFLICT (service_id) DO NOTHING`,
+              [s.service_id, s.name, s.category, s.rate_usd, rateRwf, s.min, s.max, s.refill, markup]
+            );
+          }
+        } catch (err: any) {
+          console.warn('seedDefaultServicesIfEmpty row skipped:', err?.message);
+        }
       }
     } catch (e: any) {
       console.warn('seedDefaultServicesIfEmpty non-fatal:', e.message);
+    }
+  }
+
+  private static async hasDescriptionColumn(): Promise<boolean> {
+    try {
+      await query('SELECT description FROM smm_services LIMIT 0');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private static async fetchServiceRows(showAll: boolean): Promise<any[]> {
+    const queryFor = (columnsSql: string) =>
+      showAll
+        ? `SELECT ${columnsSql} FROM smm_services ORDER BY category ASC, rate_rwf ASC`
+        : `SELECT ${columnsSql} FROM smm_services WHERE is_enabled = TRUE ORDER BY category ASC, rate_rwf ASC`;
+
+    const baseColumns = 'id, service_id, name, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, custom_markup_percent';
+    const fullColumns = `id, service_id, name, description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, is_recommended, custom_markup_percent`;
+    const noDescColumns = `id, service_id, name, NULL::TEXT AS description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, is_recommended, custom_markup_percent`;
+    const minimalColumns = `id, service_id, name, NULL::TEXT AS description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, FALSE AS is_recommended, custom_markup_percent`;
+
+    try {
+      const res = await query(queryFor(fullColumns));
+      return res.rows || [];
+    } catch (fullErr: any) {
+      console.warn('[SMM] Full services query failed, retrying without description:', fullErr?.message);
+      try {
+        const res = await query(queryFor(noDescColumns));
+        return res.rows || [];
+      } catch (noDescErr: any) {
+        console.warn('[SMM] Services query without description failed, retrying minimal columns:', noDescErr?.message);
+        const res = await query(queryFor(minimalColumns));
+        return res.rows || [];
+      }
     }
   }
 
@@ -487,21 +542,15 @@ export class SmmService {
     }
 
     try {
-      // Query minimal required fields to ensure super-fast payload serialization
-      const queryStr = showAll
-        ? 'SELECT id, service_id, name, description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, is_recommended, custom_markup_percent FROM smm_services ORDER BY category ASC, rate_rwf ASC'
-        : 'SELECT id, service_id, name, description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, is_recommended, custom_markup_percent FROM smm_services WHERE is_enabled = TRUE ORDER BY category ASC, rate_rwf ASC';
-      const res = await query(queryStr);
+      let rows = await this.fetchServiceRows(showAll);
 
-      if (res.rowCount === 0 && !showAll) {
-        await this.ensureTables();
+      if (rows.length === 0 && !showAll) {
         await this.seedDefaultServicesIfEmpty();
-        const retryRes = await query('SELECT id, service_id, name, description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, is_enabled, is_recommended, custom_markup_percent FROM smm_services WHERE is_enabled = TRUE ORDER BY category ASC, rate_rwf ASC');
-        res.rows = retryRes.rows;
+        rows = await this.fetchServiceRows(showAll);
       }
 
       // Enrich with intelligent platform and cleaned subcategory
-      const enriched = res.rows.map((svc: any) => {
+      const enriched = rows.map((svc: any) => {
         const { platform, subcategory } = parsePlatformAndSubcategory(svc.category, svc.name);
         return {
           ...svc,
@@ -510,15 +559,18 @@ export class SmmService {
         };
       });
 
-      if (showAll) {
-        cachedServicesList.all = enriched;
-      } else {
-        cachedServicesList.enabled = enriched;
+      if (enriched.length > 0) {
+        if (showAll) {
+          cachedServicesList.all = enriched;
+        } else {
+          cachedServicesList.enabled = enriched;
+        }
+        cachedServicesList.timestamp = now;
       }
-      cachedServicesList.timestamp = now;
 
       return enriched;
-    } catch {
+    } catch (err: any) {
+      console.warn('SMM getServices failed:', err?.message);
       return [];
     }
   }
@@ -540,49 +592,91 @@ export class SmmService {
     const rwfRate = await this.getLiveExchangeRate();
 
     let syncedCount = 0;
+    const hasDescription = await this.hasDescriptionColumn();
     for (const s of services) {
       if (!s.service || !s.name) continue;
       const rateUsd = Number(s.rate || 0);
       const rateRwf = Math.ceil(rateUsd * rwfRate * (1 + defaultMarkup / 100));
       const description = String(s.desc ?? s.description ?? s.note ?? s.details ?? s.info ?? '').trim();
 
-      await query(
-        `INSERT INTO smm_services (
-          service_id, name, description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, custom_markup_percent
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-        ON CONFLICT (service_id) DO UPDATE SET
-          name = EXCLUDED.name,
-          description = COALESCE(NULLIF(EXCLUDED.description, ''), smm_services.description),
-          category = EXCLUDED.category,
-          type = EXCLUDED.type,
-          rate_usd = EXCLUDED.rate_usd,
-          rate_rwf = CASE 
-            WHEN smm_services.custom_markup_percent IS NOT NULL 
-            THEN CEIL(EXCLUDED.rate_usd * $13 * (1 + smm_services.custom_markup_percent / 100))
-            ELSE EXCLUDED.rate_rwf
-          END,
-          min_quantity = EXCLUDED.min_quantity,
-          max_quantity = EXCLUDED.max_quantity,
-          refill = EXCLUDED.refill,
-          cancel = EXCLUDED.cancel,
-          updated_at = CURRENT_TIMESTAMP`,
-        [
-          Number(s.service),
-          s.name,
-          description,
-          s.category || 'General',
-          s.type || 'Default',
-          rateUsd,
-          rateRwf,
-          parseInt(s.min) || 10,
-          parseInt(s.max) || 100000,
-          Boolean(s.refill),
-          Boolean(s.cancel),
-          defaultMarkup,
-          rwfRate
-        ]
-      ).catch(() => {});
-      syncedCount++;
+      try {
+        if (hasDescription) {
+          await query(
+            `INSERT INTO smm_services (
+              service_id, name, description, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, custom_markup_percent
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            ON CONFLICT (service_id) DO UPDATE SET
+              name = EXCLUDED.name,
+              description = COALESCE(NULLIF(EXCLUDED.description, ''), smm_services.description),
+              category = EXCLUDED.category,
+              type = EXCLUDED.type,
+              rate_usd = EXCLUDED.rate_usd,
+              rate_rwf = CASE 
+                WHEN smm_services.custom_markup_percent IS NOT NULL 
+                THEN CEIL(EXCLUDED.rate_usd * $13 * (1 + smm_services.custom_markup_percent / 100))
+                ELSE EXCLUDED.rate_rwf
+              END,
+              min_quantity = EXCLUDED.min_quantity,
+              max_quantity = EXCLUDED.max_quantity,
+              refill = EXCLUDED.refill,
+              cancel = EXCLUDED.cancel,
+              updated_at = CURRENT_TIMESTAMP`,
+            [
+              Number(s.service),
+              s.name,
+              description,
+              s.category || 'General',
+              s.type || 'Default',
+              rateUsd,
+              rateRwf,
+              parseInt(s.min) || 10,
+              parseInt(s.max) || 100000,
+              Boolean(s.refill),
+              Boolean(s.cancel),
+              defaultMarkup,
+              rwfRate
+            ]
+          );
+        } else {
+          await query(
+            `INSERT INTO smm_services (
+              service_id, name, category, type, rate_usd, rate_rwf, min_quantity, max_quantity, refill, cancel, custom_markup_percent
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            ON CONFLICT (service_id) DO UPDATE SET
+              name = EXCLUDED.name,
+              category = EXCLUDED.category,
+              type = EXCLUDED.type,
+              rate_usd = EXCLUDED.rate_usd,
+              rate_rwf = CASE 
+                WHEN smm_services.custom_markup_percent IS NOT NULL 
+                THEN CEIL(EXCLUDED.rate_usd * $12 * (1 + smm_services.custom_markup_percent / 100))
+                ELSE EXCLUDED.rate_rwf
+              END,
+              min_quantity = EXCLUDED.min_quantity,
+              max_quantity = EXCLUDED.max_quantity,
+              refill = EXCLUDED.refill,
+              cancel = EXCLUDED.cancel,
+              updated_at = CURRENT_TIMESTAMP`,
+            [
+              Number(s.service),
+              s.name,
+              s.category || 'General',
+              s.type || 'Default',
+              rateUsd,
+              rateRwf,
+              parseInt(s.min) || 10,
+              parseInt(s.max) || 100000,
+              Boolean(s.refill),
+              Boolean(s.cancel),
+              defaultMarkup,
+              rwfRate
+            ]
+          );
+        }
+        syncedCount++;
+      } catch (err: any) {
+        console.warn('SMM sync row failed:', err?.message);
+      }
     }
 
     invalidateSmmServicesCache();
