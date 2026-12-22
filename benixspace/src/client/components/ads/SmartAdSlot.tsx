@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AdSenseUnit } from '../common/AdSenseUnit';
-import { ADS_CONFIG } from '../../config/ads';
+import { ADS_CONFIG, isCustomAdTurn } from '../../config/ads';
 import { SponsorAdItem } from '../../config/sponsorAds';
 
 interface SmartAdSlotProps {
@@ -12,7 +12,7 @@ interface SmartAdSlotProps {
   maxHeight?: number;
   label?: string;
   seed?: number;
-  /** Kept for compatibility; rotation is now step-based (Google shown most often). */
+  /** Kept for compatibility; rotation is step-based and Google-dominant. */
   googleShare?: number;
   theme?: 'dark' | 'light';
   /** Visual style: inline banner or a card matching TV/video grid cards. */
@@ -149,10 +149,11 @@ function pickNextCustomAd(ads: any[]): SponsorAdItem | null {
 /**
  * Viewport-lazy, sliding ad slot:
  *  - loads only when it approaches the viewport
- *  - keeps Google AdSense as the dominant ad (~75% of rotations)
+ *  - keeps Google AdSense as the dominant ad (~95% of rotations)
+ *  - shows custom ads only on rare scheduled rotations
  *  - slides between Google and custom ads on a timer
  *  - cycles through all active custom ads, ranked by CPM/CPC priority
- *  - falls back from unfilled Google to custom, then collapses cleanly
+ *  - collapses cleanly when Google is unfilled instead of prioritizing custom ads
  *  - responsive media (object-contain / aspect-video) and a card variant
  */
 export const SmartAdSlot: React.FC<SmartAdSlotProps> = ({
@@ -181,7 +182,6 @@ export const SmartAdSlot: React.FC<SmartAdSlotProps> = ({
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const slotStepRef = useRef<number | null>(null);
-  const adsRef = useRef<any[]>([]);
   const trackedRef = useRef<string | null>(null);
   const googleRewardKeyRef = useRef<string | null>(null);
 
@@ -236,12 +236,12 @@ export const SmartAdSlot: React.FC<SmartAdSlotProps> = ({
     trackedRef.current = null;
 
     const step = (slotStepRef.current ?? 0) + cycle;
-    // 4:1 rotation — Google appears 3 times for every custom ad rotation.
-    const preferCustom = step % 4 === 3;
+    // Google-first: never start a fresh slot with custom; custom appears only once
+    // every 20 rotations so Google AdSense stays dominant in articles and feeds.
+    const preferCustom = cycle > 0 && isCustomAdTurn(step);
 
     fetchActiveAds().then((ads) => {
       if (cancelled) return;
-      adsRef.current = ads;
       setAdsLoaded(true);
 
       const chooseCustom = (): boolean => {
@@ -310,18 +310,11 @@ export const SmartAdSlot: React.FC<SmartAdSlotProps> = ({
     return () => clearInterval(timer);
   }, [kind, animKey]);
 
-  // If Google does not fill, slide to a custom ad (or hide when none exists).
+  // If Google does not fill, do not replace it with a custom ad. Collapse this
+  // rotation and request Google again on the next rotation so custom ads stay rare.
   useEffect(() => {
     if (kind !== 'google' || !googleUnfilled || !adsLoaded) return;
-    const next = pickNextCustomAd(adsRef.current);
-    if (next) {
-      setCustomAd(next);
-      setKind('custom');
-      trackedRef.current = null;
-      setAnimKey((k) => k + 1);
-    } else {
-      setKind('hidden');
-    }
+    setKind('hidden');
   }, [kind, googleUnfilled, adsLoaded]);
 
   // Track custom impression; hide and advance if the campaign was paused.
@@ -423,7 +416,7 @@ export const SmartAdSlot: React.FC<SmartAdSlotProps> = ({
               responsive={true}
               minHeight={isCard ? Math.max(minHeight, 180) : minHeight}
               maxHeight={maxHeight}
-              timeoutMs={6000}
+              timeoutMs={10000}
               className="my-0"
               onStatusChange={(status) => {
                 if (status === 'filled') {

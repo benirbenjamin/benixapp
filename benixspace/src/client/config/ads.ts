@@ -5,6 +5,15 @@
  * Default Slot: 7034214536
  */
 
+// Custom/sponsored ads are intentionally rare: 1 custom ad per 20 ad rotations.
+// Google AdSense remains the dominant ad across articles, feeds and overlays.
+export const CUSTOM_AD_EVERY_N = 20;
+export const isCustomAdTurn = (index: number): boolean => {
+  const n = Math.trunc(index);
+  const normalized = ((n % CUSTOM_AD_EVERY_N) + CUSTOM_AD_EVERY_N) % CUSTOM_AD_EVERY_N;
+  return normalized === CUSTOM_AD_EVERY_N - 1;
+};
+
 export const ADS_CONFIG = {
   // Google AdSense Publisher ID
   CLIENT_ID: 'ca-pub-4078466828008985',

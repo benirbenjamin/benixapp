@@ -129,7 +129,7 @@ export const SidebarRecommendationsMixedAds: React.FC<Props> = ({
         </button>
       </div>
 
-      {/* Recommendations List Interspersed with Custom Ads & Google AdSense */}
+      {/* Recommendations List: Google AdSense dominant with rare custom ad */}
       <div className="space-y-3">
         <h4 className="text-xs font-black uppercase tracking-wider text-slate-400 flex items-center gap-1.5 px-1">
           {type === 'video' ? (
@@ -151,7 +151,7 @@ export const SidebarRecommendationsMixedAds: React.FC<Props> = ({
         {items.slice(0, 15).map((item, index) => {
           const isActive = activeItemId === item.id;
           const matchingAd = ads[index % ads.length];
-          const shouldShowAd = (index === 1 || index === 4 || index === 7) && ads.length > 0;
+          const shouldShowAd = index === 12 && ads.length > 0;
 
           return (
             <React.Fragment key={item.id}>
@@ -290,8 +290,8 @@ export const SidebarRecommendationsMixedAds: React.FC<Props> = ({
                 </div>
               )}
 
-              {/* Google AdSense Rectangle slot after item 3 */}
-              {index === 2 && (
+              {/* Google AdSense Rectangle slots interspersed through the list */}
+              {(index === 2 || index === 6 || index === 10) && (
                 <div className="p-2.5 rounded-2xl bg-black/40 border border-slate-800 text-center space-y-1">
                   <span className="text-[9px] font-bold text-slate-500 uppercase tracking-widest block">Sponsored Advertisement</span>
                   <GoogleAdSense slot={ADS_CONFIG.SLOTS.SIDEBAR_BANNER} format="rectangle" />

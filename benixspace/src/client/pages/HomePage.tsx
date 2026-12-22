@@ -21,6 +21,7 @@ import { SeoHead } from '../components/common/SeoHead';
 import { ShortsFeed } from '../components/home/ShortsFeed';
 import { AdSenseUnit } from '../components/common/AdSenseUnit';
 import { SmartAdSlot } from '../components/ads/SmartAdSlot';
+import { CUSTOM_AD_EVERY_N, isCustomAdTurn } from '../config/ads';
 import { getEffectiveCustomAd, getEffectiveBannerOnlyAd, getSubmittedBannerAd, getSubmittedVideoAd } from '../config/sponsorAds';
 import realVideosData from '../config/realVideos.json';
 import {
@@ -140,7 +141,6 @@ export const HomePage: React.FC = () => {
   const [storyInterstitialCountdown, setStoryInterstitialCountdown] = useState<number>(10);
   const [storyInterstitialType, setStoryInterstitialType] = useState<'google' | 'custom'>('google');
   const [activeStoryCustomAd, setActiveStoryCustomAd] = useState<any | null>(null);
-  const [storyGoogleAdUnfilled, setStoryGoogleAdUnfilled] = useState<boolean>(false);
 
   // Active Category Chip
   const [activeChip, setActiveChip] = useState<string>('All');
@@ -328,18 +328,23 @@ export const HomePage: React.FC = () => {
     setViewedStoriesCount((prev) => {
       const nextCount = prev + 1;
       if (nextCount >= nextStoryAdThreshold) {
-        // Prefer a video ad, then Google AdSense, then any custom ad
-        const videoAd = getSubmittedVideoAd(customAds, storyAdIndex);
+        // Google AdSense is the default; custom ads only on rare scheduled rotations.
+        const preferCustomStoryAd = isCustomAdTurn(storyAdIndex);
+        const videoAd = preferCustomStoryAd ? getSubmittedVideoAd(customAds, storyAdIndex) : null;
+        const customFallback = !videoAd && preferCustomStoryAd
+          ? (getSubmittedBannerAd(customAds, storyAdIndex) || getEffectiveCustomAd(customAds, storyAdIndex))
+          : null;
+        const chosenCustomAd = videoAd || customFallback;
         const currentStoryForAd: any = activeStoryIndex !== null ? stories[activeStoryIndex] : null;
         const storyIdForAd = currentStoryForAd?.id;
         const creatorIdForAd = currentStoryForAd?.authorId || currentStoryForAd?.user_id;
-        if (videoAd) {
+        if (chosenCustomAd) {
           setStoryInterstitialType('custom');
-          setActiveStoryCustomAd(videoAd);
+          setActiveStoryCustomAd(chosenCustomAd);
           fetch('/api/ads/track-impression', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ adId: videoAd.id })
+            body: JSON.stringify({ adId: chosenCustomAd.id })
           }).catch(() => {});
           fetch('/api/ads/record-reward', {
             method: 'POST',
@@ -413,7 +418,6 @@ export const HomePage: React.FC = () => {
   useEffect(() => {
     setStoryProgress(0);
     setIsStoryPaused(false);
-    setStoryGoogleAdUnfilled(false);
   }, [activeStoryIndex]);
 
   // Track story ad impression on story load (rewards monetized creators with custom ads & AdSense, and increments story views)
@@ -421,8 +425,8 @@ export const HomePage: React.FC = () => {
     if (activeStoryIndex === null || !stories[activeStoryIndex]) return;
     const currentStory = stories[activeStoryIndex];
     const authorId = (currentStory as any).authorId || (currentStory as any).author_id || (currentStory as any).userId;
-    const isCustomSlot = (activeStoryIndex !== null && (activeStoryIndex % 4 === 3)) && customAds.length > 0;
-    const currentCustomAd = isCustomSlot ? (getSubmittedBannerAd(customAds, Math.floor(activeStoryIndex / 4)) || getEffectiveCustomAd(customAds, Math.floor(activeStoryIndex / 4))) : null;
+    const isCustomSlot = (activeStoryIndex !== null && isCustomAdTurn(activeStoryIndex)) && customAds.length > 0;
+    const currentCustomAd = isCustomSlot ? (getSubmittedBannerAd(customAds, Math.floor(activeStoryIndex / CUSTOM_AD_EVERY_N)) || getEffectiveCustomAd(customAds, Math.floor(activeStoryIndex / CUSTOM_AD_EVERY_N))) : null;
 
     // Increment story view count (with auth so the author can be paid for unique views)
     if (currentStory.id) {
@@ -459,9 +463,9 @@ export const HomePage: React.FC = () => {
     if (activeStoryIndex === null || !stories[activeStoryIndex]) return;
     const currentStory = stories[activeStoryIndex];
     const authorId = (currentStory as any).authorId || (currentStory as any).author_id || (currentStory as any).userId;
-    const isNaturalCustom = (activeStoryIndex !== null && (activeStoryIndex % 4 === 3));
-    const showCustomAd = isNaturalCustom || storyGoogleAdUnfilled;
-    const customAd = getEffectiveBannerOnlyAd(customAds, activeStoryIndex !== null ? Math.floor(activeStoryIndex / 4) : 0);
+    const isNaturalCustom = (activeStoryIndex !== null && isCustomAdTurn(activeStoryIndex));
+    const showCustomAd = isNaturalCustom;
+    const customAd = getEffectiveBannerOnlyAd(customAds, activeStoryIndex !== null ? Math.floor(activeStoryIndex / CUSTOM_AD_EVERY_N) : 0);
 
     if (showCustomAd) {
       fetch('/api/ads/track-click', {
@@ -1619,8 +1623,8 @@ export const HomePage: React.FC = () => {
           mediaUrl.startsWith('data:video') ||
           /\.(mp4|webm|mov|ogg)(\?.*)?$/i.test(mediaUrl) ||
           currentStory.mediaType === 'video';
-        const isCustomSlot = (activeStoryIndex !== null && (activeStoryIndex % 4 === 3)) && customAds.length > 0;
-        const currentCustomAd = isCustomSlot ? (getSubmittedBannerAd(customAds, Math.floor(activeStoryIndex / 4)) || getEffectiveCustomAd(customAds, Math.floor(activeStoryIndex / 4))) : null;
+        const isCustomSlot = (activeStoryIndex !== null && isCustomAdTurn(activeStoryIndex)) && customAds.length > 0;
+        const currentCustomAd = isCustomSlot ? (getSubmittedBannerAd(customAds, Math.floor(activeStoryIndex / CUSTOM_AD_EVERY_N)) || getEffectiveCustomAd(customAds, Math.floor(activeStoryIndex / CUSTOM_AD_EVERY_N))) : null;
 
         const handleScreenTap = (e: React.MouseEvent<HTMLDivElement>) => {
           const rect = e.currentTarget.getBoundingClientRect();
@@ -1705,7 +1709,7 @@ export const HomePage: React.FC = () => {
           <div className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 select-none overflow-hidden">
             <div className="relative max-w-md w-full h-[94dvh] sm:h-[88vh] max-h-[96dvh] rounded-3xl overflow-hidden bg-black border border-slate-800 shadow-2xl flex flex-col justify-between">
               
-              {/* 6-SECOND NON-SKIPPABLE INTERSTITIAL AD MODAL FOR STORIES (Rotation: 3 Google : 1 Custom) */}
+              {/* 6-SECOND NON-SKIPPABLE INTERSTITIAL AD MODAL FOR STORIES (Google-dominant, ~1 in 20 custom) */}
               {showStoryInterstitialAd && (
                 <div className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/95 backdrop-blur-xl animate-in fade-in duration-200 select-none">
                   <div className="relative w-full max-w-sm bg-[#0F141F] border border-amber-500/40 rounded-3xl p-5 shadow-2xl space-y-3.5 text-center">
@@ -1951,15 +1955,15 @@ export const HomePage: React.FC = () => {
                 </button>
               </form>
 
-              {/* Story Ad Banner: Strictly 3 Google Ads : 1 Custom Ad Rotation with Auto-Fallback */}
+              {/* Story Ad Banner: Google-dominant with rare custom ad rotation + Auto-Fallback */}
               <div
                 className="w-full bg-[#0F1420]/95 border-t border-slate-800 p-2 z-40 backdrop-blur-md select-none shrink-0"
                 onClick={handleStoryAdClick}
               >
                 {(() => {
-                  const isNaturalCustom = (activeStoryIndex !== null && (activeStoryIndex % 4 === 3));
-                  const showCustomAd = isNaturalCustom || storyGoogleAdUnfilled;
-                  const customAd = getEffectiveBannerOnlyAd(customAds, activeStoryIndex !== null ? Math.floor(activeStoryIndex / 4) : 0);
+                  const isNaturalCustom = (activeStoryIndex !== null && isCustomAdTurn(activeStoryIndex));
+                  const showCustomAd = isNaturalCustom;
+                  const customAd = getEffectiveBannerOnlyAd(customAds, activeStoryIndex !== null ? Math.floor(activeStoryIndex / CUSTOM_AD_EVERY_N) : 0);
 
                   const customCard = (
                     <div className="w-full flex items-center justify-between gap-2">
@@ -2028,12 +2032,9 @@ export const HomePage: React.FC = () => {
                           maxHeight={55}
                           creatorName={currentStory.authorName || 'Creator'}
                           timeoutMs={5000}
-                          onStatusChange={(status) => {
-                            if (status === 'unfilled') {
-                              setStoryGoogleAdUnfilled(true);
-                            }
-                          }}
-                          fallback={customCard}
+                          fallback={
+                            <div className="w-full h-[50px] rounded-xl bg-slate-900/60 border border-slate-800/80" />
+                          }
                           className="w-full my-0 py-0"
                         />
                       </div>

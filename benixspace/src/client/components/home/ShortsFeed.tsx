@@ -30,6 +30,7 @@ import { AdSenseUnit } from '../common/AdSenseUnit';
 import { getAuthToken } from '../../services/api';
 import { showToast } from '../../utils/toast';
 import { getEffectiveCustomAd, getEffectiveBannerOnlyAd } from '../../config/sponsorAds';
+import { CUSTOM_AD_EVERY_N, isCustomAdTurn } from '../../config/ads';
 
 export interface ShortFeedItem {
   id: string;
@@ -148,7 +149,6 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
   const [interstitialCountdown, setInterstitialCountdown] = useState<number>(10);
   const [currentInterstitialType, setCurrentInterstitialType] = useState<'google' | 'custom'>('google');
   const [activeInterstitialCustomAd, setActiveInterstitialCustomAd] = useState<CustomAdItem | null>(null);
-  const [unfilledGoogleSlots, setUnfilledGoogleSlots] = useState<Record<string, boolean>>({});
 
   // Share-and-Earn 2-minute watch reward state
   const [shareId, setShareId] = useState<string>('');
@@ -337,12 +337,12 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
     });
   }, [activeIndex, currentShort, showInterstitialAd, trackViewAndMonetization, isMuted, isStandalonePage, isVerticalModalOpen]);
 
-  // 3. Scroll to Index Handler with Interstitial Ad Sequencer (3 Google : 1 Custom)
+  // 3. Scroll to Index Handler with Interstitial Ad Sequencer (Google-dominant, ~1 in 20 custom)
   const triggerInterstitialCheck = useCallback(() => {
     setScrolledVideosCount((prev) => {
       const nextCount = prev + 1;
       if (nextCount >= nextInterstitialThreshold) {
-        const isCustom = interstitialAdIndex % 4 === 3;
+        const isCustom = isCustomAdTurn(interstitialAdIndex);
         if (isCustom && customAds.length > 0) {
           const chosen = getEffectiveBannerOnlyAd(customAds, Math.floor(Math.random() * 1000));
           setCurrentInterstitialType('custom');
@@ -1215,16 +1215,15 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
                     </div>
                   </div>
 
-                  {/* --- DOCKED BOTTOM AD CONTAINER (3 Google Ads : 1 Custom Ad Rotation with Auto-Fallback) --- */}
+                  {/* --- DOCKED BOTTOM AD CONTAINER (Google-dominant with rare custom ad rotation + Auto-Fallback) --- */}
                   <div
                     className="absolute inset-x-0 bottom-0 z-30 bg-[#0B0E14]/95 backdrop-blur-md border-t border-slate-800/80 px-2.5 py-1 flex flex-col justify-center min-h-[60px]"
                     onClick={(e) => e.stopPropagation()}
                   >
                     {(() => {
-                      const isNaturalCustom = (idx % 4 === 3);
-                      const isUnfilledGoogle = Boolean(unfilledGoogleSlots[item.id]);
-                      const customAd = getEffectiveBannerOnlyAd(customAds, Math.floor(idx / 4));
-                      const showCustomAd = (isNaturalCustom || isUnfilledGoogle) && !!customAd;
+                      const isNaturalCustom = isCustomAdTurn(idx);
+                      const customAd = getEffectiveBannerOnlyAd(customAds, Math.floor(idx / CUSTOM_AD_EVERY_N));
+                      const showCustomAd = isNaturalCustom && !!customAd;
 
                       const customAdCard = (
                         <div
@@ -1368,12 +1367,9 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
                                 maxHeight={55}
                                 creatorName={item.authorName}
                                 timeoutMs={5000}
-                                onStatusChange={(status) => {
-                                  if (status === 'unfilled') {
-                                    setUnfilledGoogleSlots((prev) => ({ ...prev, [item.id]: true }));
-                                  }
-                                }}
-                                fallback={customAdCard}
+                                fallback={
+                                  <div className="w-full h-[50px] rounded-xl bg-slate-900/60 border border-slate-800/80" />
+                                }
                                 className="w-full my-0 py-0"
                               />
                             ) : (
@@ -1411,7 +1407,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
         </div>
       </div>
 
-      {/* 6-SECOND NON-SKIPPABLE INTERSTITIAL AD MODAL (Rotation: 3 Google : 1 Custom) */}
+      {/* 6-SECOND NON-SKIPPABLE INTERSTITIAL AD MODAL (Google-dominant rotation, ~1 in 20 custom) */}
       {showInterstitialAd && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/95 backdrop-blur-xl animate-in fade-in duration-200 select-none">
           <div className="relative w-full max-w-md bg-[#0F141F] border border-amber-500/40 rounded-3xl p-6 shadow-2xl space-y-4 text-center">
