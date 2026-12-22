@@ -1006,6 +1006,24 @@ export const AdminDashboardPage: React.FC = () => {
               <span>Manage Roles & Staff</span>
             </Link>
             <Link
+              to="/admin/settings?tab=smm"
+              onClick={() => markSeen(['smm_orders']).catch(() => {})}
+              className="px-4 py-2.5 rounded-2xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-bold text-xs border border-amber-500/40 transition-all flex items-center gap-1.5"
+            >
+              <Zap className="w-4 h-4" />
+              <span>SMM Orders & Services</span>
+              {renderAdminBadge(badges.smm_orders)}
+            </Link>
+            <Link
+              to="/admin/settings?tab=submissions"
+              onClick={() => markSeen(['blog_submissions']).catch(() => {})}
+              className="px-4 py-2.5 rounded-2xl bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 font-bold text-xs border border-indigo-500/40 transition-all flex items-center gap-1.5"
+            >
+              <FileText className="w-4 h-4" />
+              <span>Submissions</span>
+              {renderAdminBadge(badges.blog_submissions)}
+            </Link>
+            <Link
               to="/admin/settings"
               className="px-4 py-2.5 rounded-2xl bg-[#1C2538] hover:bg-[#25324c] text-slate-200 font-bold text-xs border border-slate-700/60 transition-all flex items-center gap-1.5"
             >
@@ -1290,6 +1308,16 @@ export const AdminDashboardPage: React.FC = () => {
                 <span>Blog Submissions ({blogSubmissions.filter((s) => String(s.status).toLowerCase() === 'pending_review').length})</span>
                 {renderAdminBadge(badges.blog_submissions)}
               </button>
+
+              <Link
+                to="/admin/settings?tab=smm"
+                onClick={() => markSeen(['smm_orders']).catch(() => {})}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 text-amber-400 hover:text-white hover:bg-amber-600/20 border border-amber-500/30"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>SMM Orders &amp; Services</span>
+                {renderAdminBadge(badges.smm_orders)}
+              </Link>
 
               <button
                 onClick={() => setActiveAppTab('ledger_db')}

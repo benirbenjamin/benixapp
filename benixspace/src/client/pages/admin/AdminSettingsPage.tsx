@@ -1094,7 +1094,7 @@ export const AdminSettingsPage: React.FC = () => {
     { key: 'submissions', label: 'Blog Submissions & Rewards', icon: FileText },
     { key: 'platform', label: 'Users & Benix Pay', icon: Users },
     { key: 'adsense', label: 'Google AdSense Monetization', icon: DollarSign },
-    { key: 'smm', label: 'Buy Views on youtube and more (SMM)', icon: Zap },
+    { key: 'smm', label: 'SMM Orders & Services', icon: Zap },
     { key: 'drive', label: 'Google Drive Multi-Storage', icon: HardDrive },
     { key: 'pawapay', label: 'pawaPay Payment Gateway', icon: Zap },
     { key: 'flutterwave', label: 'Flutterwave Payment Gateway', icon: ShieldCheck },

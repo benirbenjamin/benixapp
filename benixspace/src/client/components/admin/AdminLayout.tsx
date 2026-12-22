@@ -7,7 +7,7 @@ import { NotificationTray } from '../modals/NotificationTray';
 import {
   LayoutDashboard, Layers, FileText, BarChart3, SearchCheck, ArrowUpRight,
   Settings, LogOut, Menu, X, ShieldCheck, Users, UserCheck,
-  Globe, ExternalLink, Film, ShoppingBag, Tv, Radio, Heart, Music, Gamepad2, Bell, Server, CreditCard
+  Globe, ExternalLink, Film, ShoppingBag, Tv, Radio, Heart, Music, Gamepad2, Bell, Server, CreditCard, Zap
 } from 'lucide-react';
 
 interface AdminLayoutProps {
@@ -55,6 +55,7 @@ const AdminLayoutInner: React.FC<AdminLayoutProps> = ({ children }) => {
     { name: 'Project Portfolio', path: '/admin/projects', icon: Layers },
     { name: 'Blog Articles CMS', path: '/admin/blog', icon: FileText },
     { name: 'Blog Submissions & Rewards', path: '/admin/settings?tab=submissions', icon: FileText },
+    { name: 'SMM Orders & Services', path: '/admin/settings?tab=smm', icon: Zap },
     { name: 'Visitor Analytics', path: '/admin/analytics', icon: BarChart3 },
     { name: 'SEO Health & Audit', path: '/admin/seo', icon: SearchCheck },
   ];
@@ -79,6 +80,7 @@ const AdminLayoutInner: React.FC<AdminLayoutProps> = ({ children }) => {
     if (path === '/admin#withdrawals') return badges.withdrawals;
     if (path === '/admin/blog') return badges.blog_submissions;
     if (path === '/admin/settings?tab=submissions') return badges.blog_submissions;
+    if (path === '/admin/settings?tab=smm') return badges.smm_orders;
     if (path === '/admin/settings' || path === '/admin/settings/company') return settingsTotal;
     return 0;
   };
@@ -88,9 +90,20 @@ const AdminLayoutInner: React.FC<AdminLayoutProps> = ({ children }) => {
     if (path === '/admin#benixpay') markSeen(['benixpay']);
     if (path === '/admin#withdrawals') markSeen(['withdrawals']);
     if (path === '/admin/blog' || path === '/admin/settings?tab=submissions') markSeen(['blog_submissions']);
+    if (path === '/admin/settings?tab=smm') markSeen(['smm_orders']);
   };
 
   const isActive = (path: string) => {
+    if (path.includes('?')) {
+      const [basePath, queryString] = path.split('?');
+      if (location.pathname !== basePath) return false;
+      const wanted = new URLSearchParams(queryString);
+      const current = new URLSearchParams(location.search);
+      for (const [key, value] of wanted.entries()) {
+        if (current.get(key) !== value) return false;
+      }
+      return true;
+    }
     if (path.includes('#')) {
       return location.pathname === '/admin' && location.hash === path.substring(path.indexOf('#'));
     }

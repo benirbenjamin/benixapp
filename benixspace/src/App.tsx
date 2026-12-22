@@ -281,6 +281,8 @@ export const App: React.FC = () => {
                                   </ProtectedAdminRoute>
                                 }
                               />
+                              <Route path="/admin/smm" element={<Navigate to="/admin/settings?tab=smm" replace />} />
+                              <Route path="/admin/submissions" element={<Navigate to="/admin/settings?tab=submissions" replace />} />
                               <Route
                                 path="/admin/settings"
                                 element={
