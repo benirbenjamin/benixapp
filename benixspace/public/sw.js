@@ -1,7 +1,7 @@
 // Benix.Space Progressive Web App (PWA) Service Worker
 // Enables offline fallback, OS System Tray Push Notifications, and App Icon Badging
 
-const CACHE_NAME = 'benix-pwa-v1';
+const CACHE_NAME = 'benix-pwa-v2';
 const STATIC_ASSETS = [
   '/',
   '/logo.png',

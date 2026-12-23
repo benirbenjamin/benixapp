@@ -27,17 +27,32 @@ import { getAuthToken } from './client/services/api';
 import { RouteAnalyticsTracker } from './client/analytics/tracker';
 import { ScrollToTop } from './client/components/common/ScrollToTop';
 import { syncBrandingFromServer, applyPlatformFavicon, getStoredBranding } from './client/utils/branding';
+import { reloadOnceForChunkError } from './client/utils/chunkRecovery';
 
 // Dynamic code-splitting helper for named and default exports
 function lazyNamed(
   factory: () => Promise<any>,
   name: string
 ): React.LazyExoticComponent<React.ComponentType<any>> {
-  return React.lazy(() =>
-    factory().then((m) => ({
-      default: m[name] || m.default
-    }))
-  ) as React.LazyExoticComponent<React.ComponentType<any>>;
+  return React.lazy(async () => {
+    const load = async () => {
+      const mod = await factory();
+      return { default: mod[name] || mod.default };
+    };
+
+    try {
+      return await load();
+    } catch (err) {
+      // Retry once in case a deploy/network race changed the hashed chunk.
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      try {
+        return await load();
+      } catch (retryErr) {
+        reloadOnceForChunkError();
+        throw retryErr;
+      }
+    }
+  }) as React.LazyExoticComponent<React.ComponentType<any>>;
 }
 
 // Fallback loader during dynamic chunk fetches
