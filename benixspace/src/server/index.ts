@@ -2197,6 +2197,7 @@ app.post('/api/wallet/flutterwave/initialize', authenticateToken, async (req: Au
             tx_ref: txRef,
             amount: numAmount.toString(),
             currency: currency,
+            payment_options: currency === 'RWF' ? 'card,mobilemoneyrwanda' : 'card',
             redirect_url: redirectUrl,
             customer: {
               email: customerEmail,
@@ -14610,6 +14611,7 @@ app.get('/sitemap.xml', async (req, res) => {
       '/games',
       '/pay',
       '/cloud',
+      '/benixpay/docs',
       '/docs/benixpay',
       '/advertise',
       '/studio',

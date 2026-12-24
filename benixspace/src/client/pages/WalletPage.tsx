@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowDownLeft,
@@ -8,7 +8,6 @@ import {
   Download,
   Mail,
   RefreshCw,
-  Smartphone,
   CreditCard,
   ChevronLeft,
   ChevronRight,
@@ -55,20 +54,6 @@ const TX_TYPES = [
   { value: 'reward', label: 'Rewards' }
 ];
 
-interface PawaOption {
-  country: string;
-  country_name: string;
-  prefix: string;
-  provider: string;
-  provider_name: string;
-  currency: string;
-  supported: boolean;
-  status: string;
-  min_amount?: string;
-  max_amount?: string;
-  decimals?: string;
-}
-
 export const WalletPage: React.FC = () => {
   const { user, wallet, token, updateWalletBalance } = useAuth();
   const navigate = useNavigate();
@@ -85,17 +70,11 @@ export const WalletPage: React.FC = () => {
   const pageSize = 20;
 
   const [depositCurrency, setDepositCurrency] = useState<CurrencyOption>(CURRENCIES[0]);
-  const [gateway, setGateway] = useState<'pawapay' | 'flutterwave'>('pawapay');
   const [amount, setAmount] = useState('');
   const [phone, setPhone] = useState(user?.phone || '');
   const [depositEmail, setDepositEmail] = useState(user?.email || '');
   const [depositing, setDepositing] = useState(false);
   const [depositMsg, setDepositMsg] = useState<{ text: string; error?: boolean } | null>(null);
-
-  const [pawaOptions, setPawaOptions] = useState<PawaOption[]>([]);
-  const [pawaOptionsLoading, setPawaOptionsLoading] = useState(false);
-  const [pawaCountry, setPawaCountry] = useState('');
-  const [pawaProvider, setPawaProvider] = useState('');
 
   const [reportEmail, setReportEmail] = useState(user?.email || '');
   const [reportMsg, setReportMsg] = useState<{ text: string; error?: boolean } | null>(null);
@@ -103,19 +82,6 @@ export const WalletPage: React.FC = () => {
 
   const balance = Number(wallet?.balance || 0);
   const totalBalance = Number((wallet as any)?.total_balance ?? wallet?.balance ?? 0);
-
-  const supportedOptions = pawaOptions.filter((o) => o.supported);
-  const countries = useMemo(() => {
-    const map = new Map<string, { country: string; country_name: string; prefix: string }>();
-    for (const o of supportedOptions) {
-      if (!map.has(o.country)) {
-        map.set(o.country, { country: o.country, country_name: o.country_name, prefix: o.prefix });
-      }
-    }
-    return Array.from(map.values());
-  }, [pawaOptions]);
-  const countryOptions = supportedOptions.filter((o) => o.country === pawaCountry);
-  const selectedOption = countryOptions.find((o) => o.provider === pawaProvider) || countryOptions[0];
 
   const loadTransactions = async (nextPage = page) => {
     if (!token) return;
@@ -170,34 +136,6 @@ export const WalletPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [typeFilter, from, to]);
 
-  // Load pawaPay destinations for the selected currency.
-  useEffect(() => {
-    if (!user || gateway !== 'pawapay') return;
-    let cancelled = false;
-    (async () => {
-      setPawaOptionsLoading(true);
-      try {
-        const res = await fetch(`/api/payments/pawapay/options?currency=${encodeURIComponent(depositCurrency.code)}`);
-        const data = await res.json();
-        if (cancelled) return;
-        const opts: PawaOption[] = Array.isArray(data.options) ? data.options : [];
-        setPawaOptions(opts);
-        const supported = opts.filter((o) => o.supported);
-        if (supported.length > 0) {
-          setPawaCountry((prev) => (prev && supported.some((o) => o.country === prev) ? prev : supported[0].country));
-          setPawaProvider((prev) => (prev && supported.some((o) => o.provider === prev) ? prev : supported[0].provider));
-        }
-      } catch {
-        if (!cancelled) setPawaOptions([]);
-      } finally {
-        if (!cancelled) setPawaOptionsLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [user, gateway, depositCurrency.code]);
-
   // Verify a Flutterwave redirect return.
   useEffect(() => {
     if (!token) return;
@@ -242,77 +180,6 @@ export const WalletPage: React.FC = () => {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
-
-  const pollPawaPay = async (txRef: string, attempt = 1) => {
-    if (!token) return;
-    try {
-      const res = await fetch(`/api/payments/pawapay/status?txRef=${encodeURIComponent(txRef)}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      const data = await res.json();
-      if (data.success && data.status === 'completed') {
-        if (data.newBalance !== undefined) updateWalletBalance(data.newBalance);
-        setDepositMsg({ text: `Deposit credited! New balance: ${Number(data.newBalance || 0).toLocaleString()} RWF.` });
-        setAmount('');
-        setDepositing(false);
-        loadTransactions(0);
-        return;
-      }
-      if (data.success && (data.status === 'failed' || data.status === 'cancelled')) {
-        setDepositMsg({ text: 'The Mobile Money payment was not completed.', error: true });
-        setDepositing(false);
-        return;
-      }
-      if (attempt >= 30) {
-        setDepositMsg({ text: 'Still waiting for provider confirmation. Your wallet will update automatically once approved.', error: false });
-        setDepositing(false);
-        return;
-      }
-      setTimeout(() => pollPawaPay(txRef, attempt + 1), 4000);
-    } catch {
-      if (attempt < 30) setTimeout(() => pollPawaPay(txRef, attempt + 1), 5000);
-      else setDepositing(false);
-    }
-  };
-
-  const handlePawaPayDeposit = async () => {
-    setDepositMsg(null);
-    const num = Number(amount);
-    if (!num || num <= 0) {
-      setDepositMsg({ text: 'Enter a valid deposit amount.', error: true });
-      return;
-    }
-    if (!selectedOption) {
-      setDepositMsg({ text: 'Choose a country and Mobile Money provider.', error: true });
-      return;
-    }
-    setDepositing(true);
-    try {
-      const res = await fetch('/api/payments/pawapay/initialize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          amount: num,
-          currency: depositCurrency.code,
-          phone,
-          country: pawaCountry,
-          provider: pawaProvider,
-          purpose: 'wallet_deposit'
-        })
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        setDepositMsg({ text: data.error || 'Could not initiate pawaPay deposit.', error: true });
-        setDepositing(false);
-        return;
-      }
-      setDepositMsg({ text: data.message || 'Approval prompt sent to your phone.' });
-      pollPawaPay(data.tx_ref);
-    } catch (err: any) {
-      setDepositMsg({ text: err.message || 'Deposit failed.', error: true });
-      setDepositing(false);
-    }
-  };
 
   const handleFlutterwaveDeposit = async () => {
     setDepositMsg(null);
@@ -425,7 +292,7 @@ export const WalletPage: React.FC = () => {
     <div className="bg-[#0B0E14] text-slate-100 min-h-screen pb-24 font-sans">
       <SeoHead
         title="Central Wallet & Statements — BenixSpace"
-        description="Top up your BenixSpace wallet with pawaPay or Flutterwave, review every transaction, and download or email a full PDF statement."
+        description="Top up your BenixSpace wallet securely with Flutterwave using cards or Mobile Money, review every transaction, and download or email a full PDF statement."
       />
 
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
@@ -498,28 +365,9 @@ export const WalletPage: React.FC = () => {
             <h2 className="text-sm font-bold text-white flex items-center gap-2">
               <ArrowDownLeft className="w-4 h-4 text-emerald-400" /> Top Up Wallet
             </h2>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setGateway('pawapay')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
-                  gateway === 'pawapay'
-                    ? 'bg-violet-500/15 border-violet-500 text-violet-200'
-                    : 'bg-slate-900 border-slate-800 text-slate-400'
-                }`}
-              >
-                pawaPay
-              </button>
-              <button
-                onClick={() => setGateway('flutterwave')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
-                  gateway === 'flutterwave'
-                    ? 'bg-blue-500/15 border-blue-500 text-blue-200'
-                    : 'bg-slate-900 border-slate-800 text-slate-400'
-                }`}
-              >
-                Flutterwave
-              </button>
-            </div>
+            <span className="text-[11px] font-bold text-blue-300 bg-blue-500/10 border border-blue-500/30 px-3 py-1.5 rounded-full flex items-center gap-1.5">
+              <CreditCard className="w-3.5 h-3.5" /> Flutterwave · Cards & Mobile Money
+            </span>
           </div>
 
           {depositMsg && (
@@ -569,108 +417,36 @@ export const WalletPage: React.FC = () => {
             />
           </div>
 
-          {gateway === 'pawapay' ? (
-            <div className="space-y-3">
-              {pawaOptionsLoading ? (
-                <div className="text-xs text-slate-400 flex items-center gap-2">
-                  <Loader2 className="w-4 h-4 animate-spin" /> Loading pawaPay providers...
-                </div>
-              ) : supportedOptions.length === 0 ? (
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
-                  No pawaPay provider is available for {depositCurrency.code}. Use Flutterwave instead.
-                </div>
-              ) : (
-                <>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-400 block mb-1">Country</label>
-                      <select
-                        value={pawaCountry}
-                        onChange={(e) => {
-                          setPawaCountry(e.target.value);
-                          const first = supportedOptions.find((o) => o.country === e.target.value);
-                          if (first) setPawaProvider(first.provider);
-                        }}
-                        className="w-full px-3 py-2.5 rounded-xl bg-[#161D2E] border border-slate-700 text-white text-xs font-bold focus:outline-none"
-                      >
-                        {countries.map((c) => (
-                          <option key={c.country} value={c.country}>
-                            {c.country_name} (+{c.prefix})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-400 block mb-1">Provider</label>
-                      <select
-                        value={pawaProvider}
-                        onChange={(e) => setPawaProvider(e.target.value)}
-                        className="w-full px-3 py-2.5 rounded-xl bg-[#161D2E] border border-slate-700 text-white text-xs font-bold focus:outline-none"
-                      >
-                        {countryOptions.map((o) => (
-                          <option key={o.provider} value={o.provider}>
-                            {o.provider_name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-400 block mb-1">
-                      {selectedOption?.provider_name || 'Mobile Money'} Phone Number
-                      {selectedOption ? ` (+${selectedOption.prefix})` : ''}
-                    </label>
-                    <input
-                      type="tel"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="078xxxxxxx"
-                      className="w-full px-3 py-2.5 rounded-xl bg-[#161D2E] border border-slate-700 text-white text-xs focus:outline-none focus:border-violet-500"
-                    />
-                  </div>
-                  <button
-                    onClick={handlePawaPayDeposit}
-                    disabled={depositing}
-                    className="w-full py-3 rounded-xl bg-gradient-to-r from-violet-600 to-purple-600 text-white font-bold text-xs disabled:opacity-50 flex items-center justify-center gap-2"
-                  >
-                    {depositing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Smartphone className="w-4 h-4" />}
-                    {depositing ? 'Waiting for Mobile Money approval...' : 'Top Up with pawaPay'}
-                  </button>
-                </>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[11px] font-bold text-slate-400 block mb-1">Receipt Email</label>
-                  <input
-                    type="email"
-                    value={depositEmail}
-                    onChange={(e) => setDepositEmail(e.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl bg-[#161D2E] border border-slate-700 text-white text-xs focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold text-slate-400 block mb-1">Phone</label>
-                  <input
-                    type="tel"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl bg-[#161D2E] border border-slate-700 text-white text-xs focus:outline-none"
-                  />
-                </div>
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] font-bold text-slate-400 block mb-1">Receipt Email</label>
+                <input
+                  type="email"
+                  value={depositEmail}
+                  onChange={(e) => setDepositEmail(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl bg-[#161D2E] border border-slate-700 text-white text-xs focus:outline-none"
+                />
               </div>
-              <button
-                onClick={handleFlutterwaveDeposit}
-                disabled={depositing}
-                className="w-full py-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-bold text-xs disabled:opacity-50 flex items-center justify-center gap-2"
-              >
-                {depositing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}
-                Top Up with Flutterwave
-              </button>
+              <div>
+                <label className="text-[11px] font-bold text-slate-400 block mb-1">Phone (optional for card)</label>
+                <input
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl bg-[#161D2E] border border-slate-700 text-white text-xs focus:outline-none"
+                />
+              </div>
             </div>
-          )}
+            <button
+              onClick={handleFlutterwaveDeposit}
+              disabled={depositing}
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-bold text-xs disabled:opacity-50 flex items-center justify-center gap-2"
+            >
+              {depositing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}
+              Top Up with Flutterwave (Card / Mobile Money)
+            </button>
+          </div>
         </div>
 
         {/* Report controls */}

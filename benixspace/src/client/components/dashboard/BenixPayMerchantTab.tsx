@@ -450,7 +450,7 @@ export const BenixPayMerchantTab: React.FC = () => {
 
             <div className="flex flex-wrap items-center gap-3">
               <a
-                href="/docs/benixpay"
+                href="/benixpay/docs"
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-300 text-xs font-bold transition"
@@ -633,7 +633,7 @@ export const BenixPayMerchantTab: React.FC = () => {
               <h3 className="text-sm font-bold text-white">API Credentials ({mode.toUpperCase()})</h3>
             </div>
             <a
-              href="/docs/benixpay"
+              href="/benixpay/docs"
               target="_blank"
               rel="noreferrer"
               className="text-xs text-blue-400 hover:text-blue-300 flex items-center gap-1"

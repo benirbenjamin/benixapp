@@ -227,7 +227,7 @@ export const YouTubeSidebar: React.FC = () => {
       id: 'docs',
       name: 'Developer API Docs',
       icon: Code2,
-      route: '/docs/benixpay',
+      route: '/benixpay/docs',
       badge: 'API v1',
       color: 'text-indigo-400'
     },

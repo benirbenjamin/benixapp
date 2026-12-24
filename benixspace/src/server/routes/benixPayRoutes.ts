@@ -236,6 +236,19 @@ benixPayRouter.get('/api/v1/benixpay/checkout/:id', async (req: Request, res: Re
       if (refreshed.rowCount > 0) t = refreshed.rows[0];
     }
 
+    // Reconcile pending Flutterwave checkout (card redirects and delayed callbacks).
+    if (t.status === 'pending' && t.payment_gateway === 'flutterwave') {
+      await syncFlutterwaveTransaction(t.id);
+      const refreshed = await query(
+        `SELECT t.*, m.business_name, m.business_email, m.is_live_enabled
+         FROM benixpay_transactions t
+         JOIN benixpay_merchants m ON t.merchant_id = m.id
+         WHERE t.id = $1`,
+        [txnId]
+      );
+      if (refreshed.rowCount > 0) t = refreshed.rows[0];
+    }
+
     return res.json({
       success: true,
       checkout: {
@@ -350,6 +363,78 @@ function flutterwaveRequest(method: 'GET' | 'POST', pathName: string, secret: st
     if (payload) req.write(payload);
     req.end();
   });
+}
+
+/**
+ * Resolve the active Flutterwave secret key for a Benix Pay transaction.
+ */
+async function resolveBenixPayFlutterwaveSecret(mode: string): Promise<string> {
+  const flwSetting = await query("SELECT secret_key FROM payment_settings WHERE id = 'flutterwave' LIMIT 1").catch(() => ({ rowCount: 0, rows: [] }));
+  const envLiveKey = (process.env.FLUTTERWAVE_SECRET_KEY || '').trim();
+  const isTestKey = (k: string) => /FLWSECK_TEST/i.test(k);
+  let flwSecret = String(flwSetting.rows[0]?.secret_key || '').trim();
+  if (!flwSecret) flwSecret = envLiveKey;
+  if (mode === 'live' && isTestKey(flwSecret) && envLiveKey && !isTestKey(envLiveKey)) {
+    flwSecret = envLiveKey;
+  }
+  return flwSecret;
+}
+
+/**
+ * Reconcile a pending Flutterwave transaction by reference so card returns
+ * settle even when the webhook is delayed or unavailable.
+ */
+const FLUTTERWAVE_SYNC_THROTTLE_MS = 8000;
+const flutterwaveLastSync = new Map<string, number>();
+
+async function syncFlutterwaveTransaction(transactionId: string): Promise<any | null> {
+  const txnRes = await query('SELECT * FROM benixpay_transactions WHERE id = $1', [transactionId]);
+  if (txnRes.rowCount === 0) return null;
+
+  const txn = txnRes.rows[0];
+  if (txn.status !== 'pending') return txn;
+
+  const now = Date.now();
+  const last = flutterwaveLastSync.get(transactionId) || 0;
+  if (now - last < FLUTTERWAVE_SYNC_THROTTLE_MS) return txn;
+  flutterwaveLastSync.set(transactionId, now);
+
+  try {
+    const secret = await resolveBenixPayFlutterwaveSecret(txn.mode);
+    if (!secret) return txn;
+
+    const verified: any = await flutterwaveRequest(
+      'GET',
+      `/v3/transactions/verify_by_reference?tx_ref=${encodeURIComponent(txn.id)}`,
+      secret
+    );
+    const data = verified?.data;
+    if (verified?.status === 'success' && data) {
+      const flwStatus = String(data.status || '').toLowerCase();
+      if (flwStatus === 'successful') {
+        const reportedMethod = String(data.payment_type || '').toLowerCase();
+        const method = txn.payment_method === 'card' || reportedMethod.includes('card')
+          ? 'card'
+          : (txn.payment_method || 'momo_mtn');
+        await BenixPayService.settleTransaction({
+          transactionId: txn.id,
+          flwRef: String(data.flw_ref || data.id || `flw_${Date.now()}`),
+          paymentMethod: method
+        });
+      } else if (flwStatus === 'failed' || flwStatus === 'cancelled') {
+        await BenixPayService.failTransaction({
+          transactionId: txn.id,
+          status: flwStatus === 'cancelled' ? 'cancelled' : 'failed',
+          reason: data.processor_response || 'Payment failed at Flutterwave'
+        });
+      }
+    }
+  } catch (err: any) {
+    console.warn('[BenixPay Flutterwave sync]', err?.message);
+  }
+
+  const refreshed = await query('SELECT * FROM benixpay_transactions WHERE id = $1', [transactionId]);
+  return refreshed.rows[0] || txn;
 }
 
 /**
@@ -851,6 +936,51 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
 
     const customerCharged = Number(customerPays);
     const chargeAmount = currency === 'RWF' ? Math.round(customerCharged) : Math.round(customerCharged * 100) / 100;
+    const appBase = (process.env.APP_URL || 'https://www.benix.space').replace(/\/+$/, '');
+    const requestedMethod = String(payment_method || 'momo_mtn').toLowerCase();
+
+    // Card payments use Flutterwave Standard checkout so Visa/Mastercard is
+    // offered directly instead of triggering a Mobile Money prompt.
+    if (requestedMethod === 'card') {
+      const cardRes: any = await flutterwaveRequest('POST', '/v3/payments', flwSecret, {
+        tx_ref: txn.id,
+        amount: chargeAmount,
+        currency,
+        payment_options: 'card',
+        redirect_url: `${appBase}/pay/${txn.id}?flw_return=1`,
+        customer: {
+          email: txn.customer_email || 'checkout@benix.space',
+          name: `Customer (${txn.business_name})`
+        },
+        customizations: {
+          title: txn.business_name || 'Benix Pay',
+          description: `Order #${txn.order_reference}`
+        }
+      });
+
+      const cardLink = cardRes?.data?.link;
+      if (cardRes?.status !== 'success' || !cardLink) {
+        return res.status(400).json({
+          success: false,
+          error: cardRes?.message || 'Failed to initialize Flutterwave card checkout.',
+          flutterwave: cardRes
+        });
+      }
+
+      await query(
+        "UPDATE benixpay_transactions SET payment_gateway = 'flutterwave', payment_method = 'card', updated_at = NOW() WHERE id = $1 AND status = 'pending'",
+        [txn.id]
+      ).catch(() => {});
+
+      return res.json({
+        success: true,
+        status: 'pending',
+        gateway: 'flutterwave',
+        payment_method: 'card',
+        message: 'Redirecting to Flutterwave secure card checkout...',
+        redirect: cardLink
+      });
+    }
 
     // Normalize Rwandan mobile numbers to 250XXXXXXXXX (Flutterwave requirement)
     let cleanPhone = (phone_number || txn.customer_phone || '').replace(/[^0-9]/g, '');
@@ -865,7 +995,6 @@ benixPayRouter.post('/api/v1/benixpay/checkout/:id/pay', rateLimiter(15, 60000),
     }
 
     const network = /airtel/i.test(String(payment_method)) ? 'AIRTEL' : 'MTN';
-    const appBase = (process.env.APP_URL || 'https://www.benix.space').replace(/\/+$/, '');
 
     // 1. Initiate the charge
     const flwRes: any = await flutterwaveRequest('POST', '/v3/charges?type=mobile_money_rwanda', flwSecret, {
@@ -982,10 +1111,11 @@ benixPayRouter.post('/api/webhooks/benixpay/flutterwave', async (req: Request, r
     }
 
     if (status === 'successful') {
+      const reportedMethod = String(body?.data?.payment_type || '').toLowerCase();
       await BenixPayService.settleTransaction({
         transactionId: txRef,
         flwRef,
-        paymentMethod: body?.data?.payment_type || 'momo_mtn'
+        paymentMethod: reportedMethod.includes('card') ? 'card' : (reportedMethod || 'momo_mtn')
       });
     } else if (status === 'failed' || status === 'cancelled') {
       await BenixPayService.failTransaction({

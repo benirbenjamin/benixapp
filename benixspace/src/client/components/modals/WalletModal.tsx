@@ -930,7 +930,7 @@ export const WalletModal: React.FC<Props> = ({ isOpen, onClose, initialTab = 'ba
                 }}
                 className="w-full p-3 rounded-2xl bg-violet-500/10 border border-violet-500/30 text-violet-200 text-left text-[11px] font-bold hover:bg-violet-500/15 transition-all"
               >
-                Open the full Wallet page for pawaPay Mobile Money, complete history, and PDF statements →
+                Open the full Wallet page for Flutterwave card/Mobile Money deposits, complete history, and PDF statements →
               </button>
 
               {/* Currency Selector */}

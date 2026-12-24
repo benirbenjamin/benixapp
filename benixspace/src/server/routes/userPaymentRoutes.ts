@@ -343,8 +343,11 @@ userPaymentRouter.post('/api/payments/pawapay/initialize', optionalAuth, async (
   try {
     await ensurePaymentTables();
     const purpose = req.body?.purpose === 'coffee_donation' ? 'coffee_donation' : 'wallet_deposit';
-    if (purpose !== 'coffee_donation' && !req.user) {
-      return res.status(401).json({ success: false, error: 'Please sign in to top up your wallet.' });
+    if (purpose === 'wallet_deposit') {
+      return res.status(400).json({
+        success: false,
+        error: 'Wallet deposits are only supported via Flutterwave. Use /api/wallet/flutterwave/initialize.'
+      });
     }
     const userId = req.user?.id || 'guest';
     const {

@@ -712,7 +712,7 @@ export const BenixPayAdminPanel: React.FC = () => {
           </div>
           <div className="flex items-center gap-3">
             <a
-              href="/docs/benixpay"
+              href="/benixpay/docs"
               target="_blank"
               rel="noreferrer"
               className="text-xs text-blue-400 hover:text-blue-300 flex items-center gap-1"

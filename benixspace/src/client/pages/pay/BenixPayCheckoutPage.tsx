@@ -747,18 +747,22 @@ export const BenixPayCheckoutPage: React.FC = () => {
                       {gateway === 'pawapay'
                         ? `${selectedPawaOption?.provider_name || 'Mobile Money'} Phone Number${selectedPawaOption ? ` (+${selectedPawaOption.prefix})` : ''}`
                         : paymentMethod === 'card'
-                        ? 'Cardholder Phone Number'
+                        ? 'Phone Number (optional for card)'
                         : `${paymentMethod === 'momo_mtn' ? 'MTN' : 'Airtel'} Phone Number`}
                     </label>
                     <input
                       type="tel"
-                      required
+                      required={gateway !== 'flutterwave' || paymentMethod !== 'card'}
                       placeholder="e.g. 078XXXXXXX"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
                       className="w-full px-4 py-2.5 rounded-xl bg-[#141B2A] border border-slate-700 text-white font-mono text-xs focus:outline-none focus:border-blue-500"
                     />
-                    <span className="text-[10px] text-slate-400 block mt-1">A payment authorization prompt will be pushed to this number.</span>
+                    <span className="text-[10px] text-slate-400 block mt-1">
+                      {gateway === 'flutterwave' && paymentMethod === 'card'
+                        ? "You'll be redirected to Flutterwave's secure checkout to enter your card details."
+                        : 'A payment authorization prompt will be pushed to this number.'}
+                    </span>
                   </div>
 
                   <button

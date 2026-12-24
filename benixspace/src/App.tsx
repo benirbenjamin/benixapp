@@ -375,8 +375,9 @@ export const App: React.FC = () => {
                                               />
 
                                               {/* Benix Pay Developer API Documentation */}
-                                              <Route path="/docs/benixpay" element={<BenixPayDocsPage />} />
-                                              <Route path="/pay/docs" element={<Navigate to="/docs/benixpay" replace />} />
+                                              <Route path="/benixpay/docs" element={<BenixPayDocsPage />} />
+                                              <Route path="/docs/benixpay" element={<Navigate to="/benixpay/docs" replace />} />
+                                              <Route path="/pay/docs" element={<Navigate to="/benixpay/docs" replace />} />
 
                                               {/* Core Platform Pages */}
                                               <Route path="/projects" element={<ProjectsPage />} />
