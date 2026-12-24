@@ -53,6 +53,21 @@ function rateLimiter(limit: number = 30, windowMs: number = 60000) {
   };
 }
 
+function serializeBenixPayCredential(c: any, merchantId: string) {
+  return {
+    id: c.id,
+    app_name: c.app_name,
+    test_public_key: c.test_public_key,
+    test_secret_key_masked: maskSecretKey(String(c.test_public_key || '').replace('_pub_', '_sec_')),
+    live_public_key: c.live_public_key,
+    live_secret_key_masked: maskSecretKey(String(c.live_public_key || '').replace('_pub_', '_sec_')),
+    is_default: c.id === `bpc_${merchantId}`,
+    created_at: c.created_at,
+    updated_at: c.updated_at,
+    last_used_at: c.last_used_at
+  };
+}
+
 // Secret Key Authentication Middleware for Developer API
 async function authenticateBenixPaySecret(req: Request, res: Response, next: NextFunction) {
   try {
@@ -1231,10 +1246,13 @@ benixPayRouter.get('/api/benixpay/merchant/me', authenticateToken, async (req: A
       return res.json({ success: true, registered: false, fee_settings: feeSettings });
     }
 
+    const credentialRows = await BenixPayService.listCredentials(merchant);
+
     return res.json({
       success: true,
       registered: true,
       fee_settings: feeSettings,
+      credentials: credentialRows.map((c) => serializeBenixPayCredential(c, merchant.id)),
       merchant: {
         ...merchant,
         // The platform commission is globally configurable in admin.
@@ -1288,6 +1306,104 @@ benixPayRouter.post('/api/benixpay/merchant/register', authenticateToken, async 
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * GET /api/benixpay/merchant/credentials
+ * Lists all named API credential sets for the authenticated merchant.
+ */
+benixPayRouter.get('/api/benixpay/merchant/credentials', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const merchant = await BenixPayService.getMerchantByUserId(req.user!.id);
+    if (!merchant) {
+      return res.status(404).json({ success: false, error: 'Merchant not registered.' });
+    }
+    const rows = await BenixPayService.listCredentials(merchant);
+    return res.json({
+      success: true,
+      credentials: rows.map((c) => serializeBenixPayCredential(c, merchant.id))
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/benixpay/merchant/credentials
+ * Creates a new app credential set (app_name + test/live keys). Secrets are shown once.
+ */
+benixPayRouter.post('/api/benixpay/merchant/credentials', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const merchant = await BenixPayService.getMerchantByUserId(req.user!.id);
+    if (!merchant) {
+      return res.status(404).json({ success: false, error: 'Merchant not registered.' });
+    }
+    const appName = String(req.body?.app_name || '').trim();
+    if (!appName) {
+      return res.status(400).json({ success: false, error: 'app_name is required.' });
+    }
+    if (appName.length > 255) {
+      return res.status(400).json({ success: false, error: 'app_name must be 255 characters or fewer.' });
+    }
+
+    const result = await BenixPayService.createCredential(merchant.id, appName);
+    return res.status(201).json({
+      success: true,
+      credential: serializeBenixPayCredential(result.credential, merchant.id),
+      credentials: result.credentials // Plaintext secrets shown once
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/benixpay/merchant/credentials/:id/rotate
+ * Rotates the test or live key pair for a single named credential.
+ */
+benixPayRouter.post('/api/benixpay/merchant/credentials/:id/rotate', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const merchant = await BenixPayService.getMerchantByUserId(req.user!.id);
+    if (!merchant) {
+      return res.status(404).json({ success: false, error: 'Merchant not registered.' });
+    }
+
+    let { keyType = 'test', mode } = req.body || {};
+    if (mode === 'sandbox') keyType = 'test';
+    if (mode === 'live') keyType = 'live';
+    if (keyType !== 'test' && keyType !== 'live') {
+      return res.status(400).json({ success: false, error: 'keyType must be "test" or "live".' });
+    }
+
+    const creds = await BenixPayService.rotateCredential(merchant.id, String(req.params.id), keyType);
+    return res.json({
+      success: true,
+      credential_id: String(req.params.id),
+      keyType,
+      credentials: creds
+    });
+  } catch (err: any) {
+    const status = /not found/i.test(err.message) ? 404 : 500;
+    return res.status(status).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * DELETE /api/benixpay/merchant/credentials/:id
+ * Revokes a named credential. Its keys stop working immediately.
+ */
+benixPayRouter.delete('/api/benixpay/merchant/credentials/:id', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const merchant = await BenixPayService.getMerchantByUserId(req.user!.id);
+    if (!merchant) {
+      return res.status(404).json({ success: false, error: 'Merchant not registered.' });
+    }
+    await BenixPayService.revokeCredential(merchant.id, String(req.params.id));
+    return res.json({ success: true, message: 'Credential revoked.' });
+  } catch (err: any) {
+    const status = /not found/i.test(err.message) ? 404 : /default credential/i.test(err.message) ? 400 : 500;
+    return res.status(status).json({ success: false, error: err.message });
   }
 });
 

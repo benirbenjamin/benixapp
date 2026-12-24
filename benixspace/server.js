@@ -147196,7 +147196,47 @@ var BenixPayService = class {
       });
       await query(`ALTER TABLE benixpay_transactions ADD COLUMN IF NOT EXISTS fee_bearer VARCHAR(20)`).catch(() => {
       });
+      await query(`
+        CREATE TABLE IF NOT EXISTS benixpay_credentials (
+          id VARCHAR(255) PRIMARY KEY,
+          merchant_id VARCHAR(255) NOT NULL,
+          app_name VARCHAR(255) NOT NULL,
+          test_public_key VARCHAR(255) UNIQUE NOT NULL,
+          test_secret_key_hash VARCHAR(255) NOT NULL,
+          live_public_key VARCHAR(255) UNIQUE NOT NULL,
+          live_secret_key_hash VARCHAR(255) NOT NULL,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+          last_used_at TIMESTAMP WITH TIME ZONE
+        )
+      `).catch((e) => console.warn("[BenixPay init credentials]", e.message));
+      await query(`
+        INSERT INTO benixpay_credentials (
+          id, merchant_id, app_name,
+          test_public_key, test_secret_key_hash,
+          live_public_key, live_secret_key_hash,
+          created_at
+        )
+        SELECT 'bpc_' || m.id, m.id, m.business_name,
+               m.test_public_key, m.test_secret_key_hash,
+               m.live_public_key, m.live_secret_key_hash,
+               COALESCE(m.created_at, NOW())
+        FROM benixpay_merchants m
+        WHERE NOT EXISTS (SELECT 1 FROM benixpay_credentials c WHERE c.merchant_id = m.id)
+        ON CONFLICT DO NOTHING
+      `).catch(() => {
+      });
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_merchants_user ON benixpay_merchants(user_id)`).catch(() => {
+      });
+      await query(`CREATE INDEX IF NOT EXISTS idx_bp_credentials_merchant ON benixpay_credentials(merchant_id)`).catch(() => {
+      });
+      await query(`CREATE INDEX IF NOT EXISTS idx_bp_credentials_test_pub ON benixpay_credentials(test_public_key)`).catch(() => {
+      });
+      await query(`CREATE INDEX IF NOT EXISTS idx_bp_credentials_live_pub ON benixpay_credentials(live_public_key)`).catch(() => {
+      });
+      await query(`CREATE INDEX IF NOT EXISTS idx_bp_credentials_test_sec ON benixpay_credentials(test_secret_key_hash)`).catch(() => {
+      });
+      await query(`CREATE INDEX IF NOT EXISTS idx_bp_credentials_live_sec ON benixpay_credentials(live_secret_key_hash)`).catch(() => {
       });
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_merchants_test_pub ON benixpay_merchants(test_public_key)`).catch(() => {
       });
@@ -147258,11 +147298,150 @@ var BenixPayService = class {
         feeBearer === "customer" ? "customer" : "merchant"
       ]
     );
+    await query(
+      `INSERT INTO benixpay_credentials (
+        id, merchant_id, app_name,
+        test_public_key, test_secret_key_hash,
+        live_public_key, live_secret_key_hash
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+      ON CONFLICT DO NOTHING`,
+      [
+        `bpc_${merchantId}`,
+        merchantId,
+        businessName.trim(),
+        creds.testPublicKey,
+        hashSecretKey(creds.testSecretKey),
+        creds.livePublicKey,
+        hashSecretKey(creds.liveSecretKey)
+      ]
+    ).catch(() => {
+    });
     return {
       merchant: inserted.rows[0],
       credentials: creds
       // Plaintext shown once upon creation!
     };
+  }
+  /**
+   * Ensures the merchant's default credential exists (used for legacy merchants).
+   */
+  static async ensureDefaultCredential(merchant) {
+    await this.ensureTables();
+    await query(
+      `INSERT INTO benixpay_credentials (
+        id, merchant_id, app_name,
+        test_public_key, test_secret_key_hash,
+        live_public_key, live_secret_key_hash,
+        created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, NOW()))
+      ON CONFLICT DO NOTHING`,
+      [
+        `bpc_${merchant.id}`,
+        merchant.id,
+        merchant.business_name || "Default App",
+        merchant.test_public_key,
+        merchant.test_secret_key_hash,
+        merchant.live_public_key,
+        merchant.live_secret_key_hash,
+        merchant.created_at
+      ]
+    ).catch(() => {
+    });
+  }
+  /**
+   * Lists all named API credentials for a merchant (default first).
+   */
+  static async listCredentials(merchant) {
+    await this.ensureTables();
+    await this.ensureDefaultCredential(merchant);
+    const res = await query(
+      `SELECT * FROM benixpay_credentials
+       WHERE merchant_id = $1
+       ORDER BY CASE WHEN id = $2 THEN 0 ELSE 1 END, created_at ASC`,
+      [merchant.id, `bpc_${merchant.id}`]
+    );
+    return res.rows;
+  }
+  /**
+   * Creates a new named API credential set for a merchant.
+   */
+  static async createCredential(merchantId, appName) {
+    await this.ensureTables();
+    const cleanName = String(appName || "").trim();
+    if (!cleanName) throw new Error("App name is required.");
+    const creds = this.generateCredentials();
+    const id = `bpc_${Date.now()}_${crypto19.randomBytes(4).toString("hex")}`;
+    const inserted = await query(
+      `INSERT INTO benixpay_credentials (
+        id, merchant_id, app_name,
+        test_public_key, test_secret_key_hash,
+        live_public_key, live_secret_key_hash
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+      RETURNING *`,
+      [
+        id,
+        merchantId,
+        cleanName,
+        creds.testPublicKey,
+        hashSecretKey(creds.testSecretKey),
+        creds.livePublicKey,
+        hashSecretKey(creds.liveSecretKey)
+      ]
+    );
+    return {
+      credential: inserted.rows[0],
+      credentials: {
+        testPublicKey: creds.testPublicKey,
+        testSecretKey: creds.testSecretKey,
+        livePublicKey: creds.livePublicKey,
+        liveSecretKey: creds.liveSecretKey
+      }
+    };
+  }
+  /**
+   * Rotates the test or live key pair for one named credential.
+   */
+  static async rotateCredential(merchantId, credentialId, keyType) {
+    await this.ensureTables();
+    const credRes = await query(
+      "SELECT * FROM benixpay_credentials WHERE id = $1 AND merchant_id = $2",
+      [credentialId, merchantId]
+    );
+    if (credRes.rowCount === 0) throw new Error("Credential not found.");
+    const newPub = `bp_${keyType}_pub_${crypto19.randomBytes(16).toString("hex")}`;
+    const newSec = `bp_${keyType}_sec_${crypto19.randomBytes(24).toString("hex")}`;
+    const pubCol = keyType === "test" ? "test_public_key" : "live_public_key";
+    const secCol = keyType === "test" ? "test_secret_key_hash" : "live_secret_key_hash";
+    await query(
+      `UPDATE benixpay_credentials
+       SET ${pubCol} = $1, ${secCol} = $2, updated_at = NOW()
+       WHERE id = $3 AND merchant_id = $4`,
+      [newPub, hashSecretKey(newSec), credentialId, merchantId]
+    );
+    if (credentialId === `bpc_${merchantId}`) {
+      await query(
+        `UPDATE benixpay_merchants
+         SET ${pubCol} = $1, ${secCol} = $2, updated_at = NOW()
+         WHERE id = $3`,
+        [newPub, hashSecretKey(newSec), merchantId]
+      ).catch(() => {
+      });
+    }
+    return { publicKey: newPub, secretKey: newSec };
+  }
+  /**
+   * Revokes (deletes) a non-default named credential. Its keys stop working immediately.
+   */
+  static async revokeCredential(merchantId, credentialId) {
+    await this.ensureTables();
+    if (credentialId === `bpc_${merchantId}`) {
+      throw new Error("The default credential cannot be deleted.");
+    }
+    const res = await query(
+      "DELETE FROM benixpay_credentials WHERE id = $1 AND merchant_id = $2 RETURNING id",
+      [credentialId, merchantId]
+    );
+    if (res.rowCount === 0) throw new Error("Credential not found.");
   }
   /**
    * Retrieves merchant by User ID with masked secret keys
@@ -147292,6 +147471,13 @@ var BenixPayService = class {
          WHERE id = $3`,
         [newPub, hashSecretKey(newSec), merchantId]
       );
+      await query(
+        `UPDATE benixpay_credentials
+         SET test_public_key = $1, test_secret_key_hash = $2, updated_at = NOW()
+         WHERE id = $3`,
+        [newPub, hashSecretKey(newSec), `bpc_${merchantId}`]
+      ).catch(() => {
+      });
     } else {
       newPub = `bp_live_pub_${crypto19.randomBytes(16).toString("hex")}`;
       newSec = `bp_live_sec_${crypto19.randomBytes(24).toString("hex")}`;
@@ -147301,6 +147487,13 @@ var BenixPayService = class {
          WHERE id = $3`,
         [newPub, hashSecretKey(newSec), merchantId]
       );
+      await query(
+        `UPDATE benixpay_credentials
+         SET live_public_key = $1, live_secret_key_hash = $2, updated_at = NOW()
+         WHERE id = $3`,
+        [newPub, hashSecretKey(newSec), `bpc_${merchantId}`]
+      ).catch(() => {
+      });
     }
     await BenixPayNotificationService.notifyKeysRotated(merchant, keyType);
     return { publicKey: newPub, secretKey: newSec };
@@ -147313,13 +147506,27 @@ var BenixPayService = class {
     const key = (secretKey || "").trim();
     if (!key) return null;
     const hash2 = hashSecretKey(key);
-    if (key.startsWith("bp_test_sec_")) {
-      const res = await query("SELECT * FROM benixpay_merchants WHERE test_secret_key_hash = $1", [hash2]);
-      if (res.rowCount > 0) return { merchant: res.rows[0], mode: "sandbox" };
-    } else if (key.startsWith("bp_live_sec_")) {
-      const res = await query("SELECT * FROM benixpay_merchants WHERE live_secret_key_hash = $1", [hash2]);
-      if (res.rowCount > 0) return { merchant: res.rows[0], mode: "live" };
+    const isTest = key.startsWith("bp_test_sec_");
+    const isLive = key.startsWith("bp_live_sec_");
+    if (!isTest && !isLive) return null;
+    const hashCol = isTest ? "test_secret_key_hash" : "live_secret_key_hash";
+    const mode = isTest ? "sandbox" : "live";
+    const credRes = await query(
+      `SELECT c.id AS credential_id, c.app_name AS credential_app_name, m.*
+       FROM benixpay_credentials c
+       JOIN benixpay_merchants m ON m.id = c.merchant_id
+       WHERE c.${hashCol} = $1
+       LIMIT 1`,
+      [hash2]
+    );
+    if (credRes.rowCount > 0) {
+      const row = credRes.rows[0];
+      await query("UPDATE benixpay_credentials SET last_used_at = NOW() WHERE id = $1", [row.credential_id]).catch(() => {
+      });
+      return { merchant: row, mode };
     }
+    const res = await query(`SELECT * FROM benixpay_merchants WHERE ${hashCol} = $1`, [hash2]);
+    if (res.rowCount > 0) return { merchant: res.rows[0], mode };
     return null;
   }
   /**
@@ -147817,6 +148024,20 @@ function rateLimiter(limit = 30, windowMs = 6e4) {
     }
     entry.count++;
     next();
+  };
+}
+function serializeBenixPayCredential(c5, merchantId) {
+  return {
+    id: c5.id,
+    app_name: c5.app_name,
+    test_public_key: c5.test_public_key,
+    test_secret_key_masked: maskSecretKey(String(c5.test_public_key || "").replace("_pub_", "_sec_")),
+    live_public_key: c5.live_public_key,
+    live_secret_key_masked: maskSecretKey(String(c5.live_public_key || "").replace("_pub_", "_sec_")),
+    is_default: c5.id === `bpc_${merchantId}`,
+    created_at: c5.created_at,
+    updated_at: c5.updated_at,
+    last_used_at: c5.last_used_at
   };
 }
 async function authenticateBenixPaySecret(req, res, next) {
@@ -148760,10 +148981,12 @@ benixPayRouter.get("/api/benixpay/merchant/me", authenticateToken, async (req, r
     if (!merchant) {
       return res.json({ success: true, registered: false, fee_settings: feeSettings });
     }
+    const credentialRows = await BenixPayService.listCredentials(merchant);
     return res.json({
       success: true,
       registered: true,
       fee_settings: feeSettings,
+      credentials: credentialRows.map((c5) => serializeBenixPayCredential(c5, merchant.id)),
       merchant: {
         ...merchant,
         // The platform commission is globally configurable in admin.
@@ -148811,6 +149034,81 @@ benixPayRouter.post("/api/benixpay/merchant/register", authenticateToken, async 
     });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
+  }
+});
+benixPayRouter.get("/api/benixpay/merchant/credentials", authenticateToken, async (req, res) => {
+  try {
+    const merchant = await BenixPayService.getMerchantByUserId(req.user.id);
+    if (!merchant) {
+      return res.status(404).json({ success: false, error: "Merchant not registered." });
+    }
+    const rows = await BenixPayService.listCredentials(merchant);
+    return res.json({
+      success: true,
+      credentials: rows.map((c5) => serializeBenixPayCredential(c5, merchant.id))
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+benixPayRouter.post("/api/benixpay/merchant/credentials", authenticateToken, async (req, res) => {
+  try {
+    const merchant = await BenixPayService.getMerchantByUserId(req.user.id);
+    if (!merchant) {
+      return res.status(404).json({ success: false, error: "Merchant not registered." });
+    }
+    const appName = String(req.body?.app_name || "").trim();
+    if (!appName) {
+      return res.status(400).json({ success: false, error: "app_name is required." });
+    }
+    if (appName.length > 255) {
+      return res.status(400).json({ success: false, error: "app_name must be 255 characters or fewer." });
+    }
+    const result = await BenixPayService.createCredential(merchant.id, appName);
+    return res.status(201).json({
+      success: true,
+      credential: serializeBenixPayCredential(result.credential, merchant.id),
+      credentials: result.credentials
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+benixPayRouter.post("/api/benixpay/merchant/credentials/:id/rotate", authenticateToken, async (req, res) => {
+  try {
+    const merchant = await BenixPayService.getMerchantByUserId(req.user.id);
+    if (!merchant) {
+      return res.status(404).json({ success: false, error: "Merchant not registered." });
+    }
+    let { keyType = "test", mode } = req.body || {};
+    if (mode === "sandbox") keyType = "test";
+    if (mode === "live") keyType = "live";
+    if (keyType !== "test" && keyType !== "live") {
+      return res.status(400).json({ success: false, error: 'keyType must be "test" or "live".' });
+    }
+    const creds = await BenixPayService.rotateCredential(merchant.id, String(req.params.id), keyType);
+    return res.json({
+      success: true,
+      credential_id: String(req.params.id),
+      keyType,
+      credentials: creds
+    });
+  } catch (err) {
+    const status = /not found/i.test(err.message) ? 404 : 500;
+    return res.status(status).json({ success: false, error: err.message });
+  }
+});
+benixPayRouter.delete("/api/benixpay/merchant/credentials/:id", authenticateToken, async (req, res) => {
+  try {
+    const merchant = await BenixPayService.getMerchantByUserId(req.user.id);
+    if (!merchant) {
+      return res.status(404).json({ success: false, error: "Merchant not registered." });
+    }
+    await BenixPayService.revokeCredential(merchant.id, String(req.params.id));
+    return res.json({ success: true, message: "Credential revoked." });
+  } catch (err) {
+    const status = /not found/i.test(err.message) ? 404 : /default credential/i.test(err.message) ? 400 : 500;
+    return res.status(status).json({ success: false, error: err.message });
   }
 });
 benixPayRouter.post(["/api/benixpay/merchant/rotate-keys", "/api/benixpay/merchant/keys/rotate"], authenticateToken, async (req, res) => {

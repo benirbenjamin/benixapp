@@ -27,6 +27,19 @@ import { useAuth } from '../../context/AuthContext';
 import { useCurrency } from '../../context/CurrencyContext';
 import { uploadFileInChunks } from '../../utils/chunkedUpload';
 
+interface BenixPayCredential {
+  id: string;
+  app_name: string;
+  test_public_key: string;
+  test_secret_key_masked: string;
+  live_public_key: string;
+  live_secret_key_masked: string;
+  is_default?: boolean;
+  created_at?: string;
+  updated_at?: string;
+  last_used_at?: string | null;
+}
+
 interface BenixPayMerchant {
   id: string;
   business_name: string;
@@ -82,8 +95,14 @@ export const BenixPayMerchantTab: React.FC = () => {
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  // Named API credentials (multiple apps per merchant)
+  const [credentials, setCredentials] = useState<BenixPayCredential[]>([]);
+  const [selectedCredentialId, setSelectedCredentialId] = useState('');
+  const [newAppName, setNewAppName] = useState('');
+  const [creatingCredential, setCreatingCredential] = useState(false);
+
   // New rolled key display modal
-  const [revealedKey, setRevealedKey] = useState<{ mode: string; key: string } | null>(null);
+  const [revealedKey, setRevealedKey] = useState<{ title: string; keys: { label: string; value: string }[] } | null>(null);
   const [testWebhookResult, setTestWebhookResult] = useState<{ success: boolean; status?: number; latency?: number; message?: string } | null>(null);
   const [testingWebhook, setTestingWebhook] = useState(false);
 
@@ -121,11 +140,30 @@ export const BenixPayMerchantTab: React.FC = () => {
           setWebhookUrl(data.merchant.webhook_url || '');
           setFeeBearer(data.merchant.fee_bearer || 'merchant');
         }
+        if (Array.isArray(data.credentials)) {
+          const list: BenixPayCredential[] = data.credentials;
+          setCredentials(list);
+          setSelectedCredentialId((prev) => (prev && list.some((c) => c.id === prev) ? prev : list[0]?.id || ''));
+        }
       }
     } catch (err: any) {
       console.warn('Could not load Benix Pay merchant data:', err?.message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadCredentials = async () => {
+    try {
+      const res = await fetch('/api/benixpay/merchant/credentials', { headers: getAuthHeader() });
+      if (res.ok) {
+        const data = await res.json();
+        const list: BenixPayCredential[] = Array.isArray(data.credentials) ? data.credentials : [];
+        setCredentials(list);
+        setSelectedCredentialId((prev) => (prev && list.some((c) => c.id === prev) ? prev : list[0]?.id || ''));
+      }
+    } catch (err: any) {
+      console.warn('Could not load API credentials:', err?.message);
     }
   };
 
@@ -148,6 +186,11 @@ export const BenixPayMerchantTab: React.FC = () => {
     loadMerchant();
     loadTransactions();
   }, []);
+
+  useEffect(() => {
+    if (merchant && credentials.length === 0) loadCredentials();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [merchant?.id]);
 
   // Handle Onboarding / Registration
   const handleRegister = async (e: React.FormEvent) => {
@@ -176,11 +219,15 @@ export const BenixPayMerchantTab: React.FC = () => {
       setMerchant(data.merchant);
       setStatusMsg({ type: 'success', text: '🎉 Benix Pay Merchant Account registered! You can start sandbox testing immediately.' });
       
-      // If a raw test secret key was returned upon creation, show it to copy
+      // If raw keys were returned upon creation, show them to copy
       if (data.credentials?.testSecretKey || data.raw_keys?.test_secret_key) {
-        const key = data.credentials?.testSecretKey || data.raw_keys?.test_secret_key;
-        setRevealedKey({ mode: 'Test', key });
+        const keys = [
+          { label: 'Test Secret Key', value: data.credentials?.testSecretKey || data.raw_keys?.test_secret_key || '' },
+          { label: 'Live Secret Key', value: data.credentials?.liveSecretKey || '' }
+        ].filter((k) => k.value);
+        setRevealedKey({ title: 'Merchant API Credentials', keys });
       }
+      loadCredentials();
     } catch (err: any) {
       setStatusMsg({ type: 'error', text: err.message || 'Registration failed. Please try again.' });
     } finally {
@@ -188,27 +235,94 @@ export const BenixPayMerchantTab: React.FC = () => {
     }
   };
 
-  // Roll API Keys
+  // Roll API Keys for the selected app credential
   const handleRollKey = async (targetMode: 'sandbox' | 'live') => {
-    if (!window.confirm(`Are you sure you want to regenerate your ${targetMode.toUpperCase()} secret key? Previous API keys will stop working immediately.`)) {
+    const selected = credentials.find((c) => c.id === selectedCredentialId) || credentials[0];
+    const appLabel = selected ? `"${selected.app_name}" ` : '';
+    if (!window.confirm(`Are you sure you want to regenerate the ${appLabel}${targetMode.toUpperCase()} secret key? Previous API keys will stop working immediately.`)) {
       return;
     }
 
     try {
       setStatusMsg(null);
-      const res = await fetch('/api/benixpay/merchant/keys/rotate', {
-        method: 'POST',
-        headers: getAuthHeader(),
-        body: JSON.stringify({ mode: targetMode })
-      });
+      const res = await fetch(
+        selected
+          ? `/api/benixpay/merchant/credentials/${selected.id}/rotate`
+          : '/api/benixpay/merchant/keys/rotate',
+        {
+          method: 'POST',
+          headers: getAuthHeader(),
+          body: JSON.stringify({ mode: targetMode })
+        }
+      );
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Key rotation failed');
 
       const rotKey = data.credentials?.secretKey || data.secret_key;
-      setRevealedKey({ mode: targetMode === 'sandbox' ? 'Test' : 'Live', key: rotKey });
+      setRevealedKey({
+        title: `${selected?.app_name || 'Merchant'} ${targetMode === 'sandbox' ? 'Test' : 'Live'} Secret Key`,
+        keys: [{ label: `${targetMode === 'sandbox' ? 'Test' : 'Live'} Secret Key`, value: rotKey }]
+      });
       loadMerchant();
+      loadCredentials();
       setStatusMsg({ type: 'success', text: `Successfully rotated ${targetMode.toUpperCase()} API key!` });
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err.message });
+    }
+  };
+
+  // Create a new named app credential
+  const handleCreateCredential = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const appName = newAppName.trim();
+    if (!appName) {
+      setStatusMsg({ type: 'error', text: 'Please enter an app name for the credential.' });
+      return;
+    }
+    setCreatingCredential(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch('/api/benixpay/merchant/credentials', {
+        method: 'POST',
+        headers: getAuthHeader(),
+        body: JSON.stringify({ app_name: appName })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to create credential');
+
+      const plain = data.credentials || {};
+      const keys = [
+        { label: 'Test Public Key', value: plain.testPublicKey || '' },
+        { label: 'Test Secret Key', value: plain.testSecretKey || '' },
+        { label: 'Live Public Key', value: plain.livePublicKey || '' },
+        { label: 'Live Secret Key', value: plain.liveSecretKey || '' }
+      ].filter((k) => k.value);
+      setRevealedKey({ title: `${appName} API Credentials`, keys });
+      setNewAppName('');
+      if (data.credential?.id) setSelectedCredentialId(data.credential.id);
+      await loadCredentials();
+      setStatusMsg({ type: 'success', text: `Created API credentials for ${appName}.` });
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err.message });
+    } finally {
+      setCreatingCredential(false);
+    }
+  };
+
+  const handleDeleteCredential = async (cred: BenixPayCredential) => {
+    if (!window.confirm(`Revoke "${cred.app_name}"? Its API keys will stop working immediately.`)) {
+      return;
+    }
+    try {
+      const res = await fetch(`/api/benixpay/merchant/credentials/${cred.id}`, {
+        method: 'DELETE',
+        headers: getAuthHeader()
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to revoke credential');
+      await loadCredentials();
+      setStatusMsg({ type: 'success', text: `Revoked credentials for ${cred.app_name}.` });
     } catch (err: any) {
       setStatusMsg({ type: 'error', text: err.message });
     }
@@ -542,8 +656,13 @@ export const BenixPayMerchantTab: React.FC = () => {
 
   // Active Merchant Dashboard View
   const isLive = mode === 'live';
-  const activePubKey = isLive ? merchant.live_public_key : merchant.test_public_key;
-  const activeSecKeyMasked = isLive ? merchant.live_secret_key_masked : merchant.test_secret_key_masked;
+  const selectedCredential = credentials.find((c) => c.id === selectedCredentialId) || credentials[0] || null;
+  const activePubKey = isLive
+    ? selectedCredential?.live_public_key || merchant.live_public_key
+    : selectedCredential?.test_public_key || merchant.test_public_key;
+  const activeSecKeyMasked = isLive
+    ? selectedCredential?.live_secret_key_masked || merchant.live_secret_key_masked
+    : selectedCredential?.test_secret_key_masked || merchant.test_secret_key_masked;
 
   return (
     <div className="space-y-8 animate-in fade-in duration-200">
@@ -643,6 +762,38 @@ export const BenixPayMerchantTab: React.FC = () => {
             </a>
           </div>
 
+          {/* App / Credential Selector */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">App / Credential</label>
+              <span className="text-[10px] text-slate-500">{credentials.length} credential{credentials.length === 1 ? '' : 's'}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={selectedCredentialId}
+                onChange={(e) => setSelectedCredentialId(e.target.value)}
+                className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-200 text-xs focus:outline-none focus:border-blue-500"
+              >
+                {credentials.length === 0 && <option value="">Default credential</option>}
+                {credentials.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.app_name}{c.is_default ? ' (Default)' : ''}
+                  </option>
+                ))}
+              </select>
+              {selectedCredential && !selectedCredential.is_default && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteCredential(selectedCredential)}
+                  className="p-2.5 rounded-xl bg-slate-800 hover:bg-rose-600/30 text-slate-300 hover:text-rose-300 transition"
+                  title="Revoke credential"
+                >
+                  <XCircle className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+
           {/* Public Key */}
           <div className="space-y-1.5">
             <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Public Key</label>
@@ -685,8 +836,35 @@ export const BenixPayMerchantTab: React.FC = () => {
             </div>
             <p className="text-[10px] text-slate-500">
               For security, secret keys are hashed with SHA-256 and only visible when generated or rotated.
+              {selectedCredential?.last_used_at ? ` Last used: ${new Date(selectedCredential.last_used_at).toLocaleString()}.` : ''}
             </p>
           </div>
+
+          {/* Create a new named app credential */}
+          <form onSubmit={handleCreateCredential} className="space-y-2 pt-2 border-t border-slate-800/80">
+            <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">Create Credential for Another App</label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={newAppName}
+                onChange={(e) => setNewAppName(e.target.value)}
+                placeholder="e.g. Storefront Web, Mobile App"
+                maxLength={255}
+                className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white text-xs focus:outline-none focus:border-blue-500"
+              />
+              <button
+                type="submit"
+                disabled={creatingCredential || !newAppName.trim()}
+                className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 transition"
+              >
+                {creatingCredential ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                <span>Create</span>
+              </button>
+            </div>
+            <p className="text-[10px] text-slate-500">
+              Each app gets its own test and live key pair. You can create as many app credentials as you need.
+            </p>
+          </form>
 
           {/* Webhook Secret */}
           <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
@@ -879,24 +1057,41 @@ export const BenixPayMerchantTab: React.FC = () => {
           <div className="w-full max-w-md bg-[#0F141F] border border-slate-800 rounded-3xl p-6 space-y-4 shadow-2xl animate-in zoom-in-95">
             <div className="flex items-center gap-3 text-amber-400">
               <ShieldAlert className="w-6 h-6" />
-              <h3 className="text-base font-bold text-white">Copy Your {revealedKey.mode} Secret Key</h3>
+              <h3 className="text-base font-bold text-white">{revealedKey.title}</h3>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              This secret key will <strong>never be shown again</strong>. Please copy and store it securely in your server environment variables (.env).
+              These keys will <strong>never be shown again</strong>. Please copy and store them securely in your server environment variables (.env).
             </p>
 
-            <div className="p-3 rounded-xl bg-black/60 border border-slate-800 font-mono text-xs text-amber-300 break-all select-all">
-              {revealedKey.key}
+            <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
+              {revealedKey.keys.map((k, idx) => (
+                <div key={`${k.label}-${idx}`} className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">{k.label}</span>
+                    <button
+                      type="button"
+                      onClick={() => copyToClipboard(k.value, `revealed_${idx}`)}
+                      className="text-[10px] text-amber-400 hover:text-amber-300 flex items-center gap-1"
+                    >
+                      {copiedId === `revealed_${idx}` ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                  <div className="p-3 rounded-xl bg-black/60 border border-slate-800 font-mono text-xs text-amber-300 break-all select-all">
+                    {k.value}
+                  </div>
+                </div>
+              ))}
             </div>
 
             <button
               onClick={() => {
-                copyToClipboard(revealedKey.key, 'revealed_key');
+                copyToClipboard(revealedKey.keys.map((k) => `${k.label}: ${k.value}`).join('\n'), 'revealed_key');
                 setRevealedKey(null);
               }}
               className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-extrabold text-xs transition"
             >
-              Copy Key & Done
+              Copy All & Done
             </button>
           </div>
         </div>

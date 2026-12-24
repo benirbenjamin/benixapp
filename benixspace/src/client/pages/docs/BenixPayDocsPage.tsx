@@ -257,7 +257,7 @@ if (hash_equals($receivedSig, $expectedSig)) {
               </div>
               <h3 className="text-base font-bold text-white">Get API Credentials</h3>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Activate your merchant account on the dashboard to receive your <code className="text-blue-400 font-mono text-[11px]">bp_test_pub_...</code> and <code className="text-purple-400 font-mono text-[11px]">bp_test_sec_...</code> keys instantly.
+                Activate your merchant account on the dashboard to receive your <code className="text-blue-400 font-mono text-[11px]">bp_test_pub_...</code> and <code className="text-purple-400 font-mono text-[11px]">bp_test_sec_...</code> keys instantly. Create multiple named app credentials (e.g. Storefront, Mobile App) from the dashboard; each app has its own test and live key pair.
               </p>
             </div>
 
