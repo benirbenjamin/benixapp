@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { Variants } from 'framer-motion';
 import { useAuth } from '../context/AuthContext';
@@ -18,6 +18,7 @@ import { WalletModal } from '../components/modals/WalletModal';
 import { ReferralModal } from '../components/modals/ReferralModal';
 import { CreateMediaModal } from '../components/modals/CreateMediaModal';
 import { SeoHead } from '../components/common/SeoHead';
+import { ShareSheet } from '../components/common/ShareSheet';
 import { ShortsFeed } from '../components/home/ShortsFeed';
 import { AdSenseUnit } from '../components/common/AdSenseUnit';
 import { SmartAdSlot } from '../components/ads/SmartAdSlot';
@@ -110,6 +111,7 @@ const LazyViewport: React.FC<{ children: React.ReactNode; minHeight?: string }> 
 export const HomePage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { storyId: routeStoryId } = useParams<{ storyId?: string }>();
   const { user, wallet, hasAppProfile } = useAuth();
   const { playStation, playTvChannel, currentStation, isPlaying } = usePlayer();
   const { isExpanded } = useSidebar();
@@ -132,6 +134,9 @@ export const HomePage: React.FC = () => {
   const [showCreateMediaModal, setShowCreateMediaModal] = useState<boolean>(false);
   const [storyReply, setStoryReply] = useState<string>('');
   const [sendingReply, setSendingReply] = useState<boolean>(false);
+  const [shareStory, setShareStory] = useState<any | null>(null);
+  const [shareVideoItem, setShareVideoItem] = useState<any | null>(null);
+  const storyFetchAttemptedRef = useRef<Set<string>>(new Set());
 
   // 6-Second Non-Skippable Story Interstitial Ad Sequencer (random every 3–6 stories)
   const [viewedStoriesCount, setViewedStoriesCount] = useState<number>(0);
@@ -204,18 +209,37 @@ export const HomePage: React.FC = () => {
       .catch(() => {});
   }, [loadStoriesAndVideos]);
 
-  // Open a specific story when navigated from Posts (?storyId=...)
+  // Open a specific story when navigated from Posts (?storyId=...) or shared /story/:id links
   useEffect(() => {
-    const storyId = searchParams.get('storyId');
-    if (!storyId || stories.length === 0) return;
+    const storyId = routeStoryId || searchParams.get('storyId');
+    if (!storyId) return;
     const idx = stories.findIndex((s: any) => s.id === storyId);
     if (idx >= 0) {
       setActiveStoryIndex(idx);
-      const next = new URLSearchParams(searchParams);
-      next.delete('storyId');
-      setSearchParams(next, { replace: true });
+      if (!routeStoryId) {
+        const next = new URLSearchParams(searchParams);
+        next.delete('storyId');
+        setSearchParams(next, { replace: true });
+      }
+      return;
     }
-  }, [stories, searchParams, setSearchParams]);
+    if (storyFetchAttemptedRef.current.has(storyId)) return;
+    storyFetchAttemptedRef.current.add(storyId);
+    fetch(`/api/stories/${encodeURIComponent(storyId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.story) {
+          setStories((prev) => [d.story, ...prev.filter((s: any) => s.id !== d.story.id)]);
+          setActiveStoryIndex(0);
+        }
+      })
+      .catch(() => {});
+  }, [stories, searchParams, setSearchParams, routeStoryId]);
+
+  const closeStoryViewer = () => {
+    setActiveStoryIndex(null);
+    if (routeStoryId) navigate('/', { replace: true });
+  };
 
   // Protected feature click handler
   const handleProtectedAccess = (appKey: string, targetRoute: string) => {
@@ -376,10 +400,14 @@ export const HomePage: React.FC = () => {
     triggerStoryAdCheck();
     setActiveStoryIndex((prev) => {
       if (prev === null) return null;
-      if (prev < stories.length - 1) return prev + 1;
+      if (prev < stories.length - 1) {
+        if (routeStoryId) navigate(`/story/${encodeURIComponent(stories[prev + 1].id)}`, { replace: true });
+        return prev + 1;
+      }
+      if (routeStoryId) navigate('/', { replace: true });
       return null;
     });
-  }, [stories.length, triggerStoryAdCheck]);
+  }, [stories, triggerStoryAdCheck, routeStoryId, navigate]);
 
   const handlePrevStory = useCallback(() => {
     setStoryProgress(0);
@@ -687,6 +715,17 @@ export const HomePage: React.FC = () => {
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
                   )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShareStory(story);
+                    }}
+                    className="absolute top-2 right-2 z-10 w-8 h-8 rounded-full bg-black/70 backdrop-blur-md border border-white/20 text-white hover:bg-emerald-600 flex items-center justify-center transition"
+                    title="Share this story"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                  </button>
                   <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent flex flex-col justify-between p-2.5">
                     <div className="w-7 h-7 rounded-full border-2 border-rose-500 overflow-hidden bg-slate-800">
                       <img
@@ -866,8 +905,7 @@ export const HomePage: React.FC = () => {
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        navigator.clipboard?.writeText(`${window.location.origin}/videos/${videoId}`);
-                        alert('Video link copied to clipboard!');
+                        setShareVideoItem(vid);
                       }}
                       className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 opacity-0 group-hover:opacity-100 transition-opacity"
                       title="Share / Options"
@@ -1850,6 +1888,18 @@ export const HomePage: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-1.5">
+                    {/* Share Button */}
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShareStory(currentStory);
+                      }}
+                      className="p-1.5 rounded-full bg-black/50 text-white hover:bg-emerald-600 transition-colors"
+                      title="Share story on WhatsApp"
+                    >
+                      <Share2 className="w-4 h-4" />
+                    </button>
+
                     {/* Play/Pause Button */}
                     <button
                       onClick={togglePlayStory}
@@ -1872,7 +1922,7 @@ export const HomePage: React.FC = () => {
 
                     {/* Close Story Button */}
                     <button
-                      onClick={() => setActiveStoryIndex(null)}
+                      onClick={closeStoryViewer}
                       className="p-1.5 rounded-full bg-black/50 text-white hover:bg-black/80 transition-colors"
                       title="Close"
                     >
@@ -2101,6 +2151,24 @@ export const HomePage: React.FC = () => {
           onClose={() => setShowReferralModal(false)}
         />
       )}
+
+      <ShareSheet
+        open={!!shareStory}
+        onClose={() => setShareStory(null)}
+        url={shareStory ? `${typeof window !== 'undefined' ? window.location.origin : 'https://benix.space'}/story/${encodeURIComponent(shareStory.id)}` : ''}
+        title={shareStory ? (shareStory.caption || `Story by ${shareStory.authorName || 'BenixSpace Creator'}`) : 'Story on BenixSpace'}
+        text={shareStory?.caption || `Watch this story by ${shareStory?.authorName || 'a BenixSpace creator'}`}
+        imageUrl={shareStory?.thumbnailUrl || (shareStory?.mediaType !== 'video' ? shareStory?.mediaUrl : undefined) || undefined}
+      />
+
+      <ShareSheet
+        open={!!shareVideoItem}
+        onClose={() => setShareVideoItem(null)}
+        url={shareVideoItem ? `${typeof window !== 'undefined' ? window.location.origin : 'https://benix.space'}/videos/${encodeURIComponent(shareVideoItem.id || shareVideoItem.slug || '')}` : ''}
+        title={shareVideoItem?.title || 'Video on BenixSpace'}
+        text={shareVideoItem?.description || 'Watch this video on BenixSpace'}
+        imageUrl={shareVideoItem?.thumbnailUrl || shareVideoItem?.thumbnail}
+      />
     </div>
   );
 };

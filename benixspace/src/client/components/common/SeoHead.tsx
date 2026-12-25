@@ -7,7 +7,7 @@ interface SeoHeadProps {
   keywords?: string;
   canonicalUrl?: string;
   ogImage?: string;
-  type?: 'website' | 'article' | 'profile';
+  type?: 'website' | 'article' | 'profile' | 'video.other' | 'video.movie' | 'video.episode' | 'music.song' | 'product';
   schemaJsonLd?: object;
 }
 

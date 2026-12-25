@@ -356,6 +356,8 @@ export const App: React.FC = () => {
                                               {/* Integrated Module Pages */}
                                               <Route path="/posts" element={<PostsPage />} />
                                               <Route path="/ad/:id" element={<PostsPage />} />
+                                              <Route path="/story/:storyId" element={<HomePage />} />
+                                              <Route path="/stories/:storyId" element={<HomePage />} />
                                               <Route path="/shorts" element={<VideosPage initialTab="shorts" />} />
                                               <Route path="/videos" element={<VideosPage initialTab="videos" />} />
                                               <Route path="/videos/:id" element={<VideosPage initialTab="videos" />} />
@@ -363,7 +365,9 @@ export const App: React.FC = () => {
                                               <Route path="/advertise" element={<AdvertisePage />} />
                                               <Route path="/ads/create" element={<AdvertisePage />} />
                                               <Route path="/tv" element={<TvPage />} />
+                                              <Route path="/tv/:slug" element={<TvPage />} />
                                               <Route path="/radio" element={<RadioPage />} />
+                                              <Route path="/radio/:slug" element={<RadioPage />} />
                                               <Route path="/games" element={<GamesPage />} />
                                               <Route path="/dice" element={<GamesPage />} />
                                               <Route path="/cloud" element={<CloudLandingPage />} />

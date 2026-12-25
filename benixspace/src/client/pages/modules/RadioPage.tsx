@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { usePlayer } from '../../context/PlayerContext';
 import { fetchRadioStations, deriveStationCountry, type Station } from '../../services/mediaService';
@@ -7,6 +7,7 @@ import { AppAccessWizardModal } from '../../components/modals/AppAccessWizardMod
 import { CompanionAdBanner } from '../../components/ads/CompanionAdBanner';
 import { SmartAdSlot } from '../../components/ads/SmartAdSlot';
 import { SeoHead } from '../../components/common/SeoHead';
+import { ShareSheet } from '../../components/common/ShareSheet';
 import {
   Radio,
   Play,
@@ -36,6 +37,7 @@ const GENRES = [
 export const RadioPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { slug: routeSlug } = useParams<{ slug?: string }>();
   const { user, hasAppProfile } = useAuth();
   const { playStation, currentStation, isPlaying } = usePlayer();
 
@@ -47,6 +49,7 @@ export const RadioPage: React.FC = () => {
 
   // Currently playing stream in persistent audio
   const [activeStation, setActiveStation] = useState<Station | null>(null);
+  const [shareStation, setShareStation] = useState<Station | null>(null);
   const [wizardTarget, setWizardTarget] = useState<string | null>(null);
   const [favoriteSlugs, setFavoriteSlugs] = useState<string[]>(() => {
     try {
@@ -56,9 +59,9 @@ export const RadioPage: React.FC = () => {
     }
   });
 
-  // Open & play target radio station from search query param (e.g. /radio?station=kiss-fm)
+  // Open & play target radio station from search query param (e.g. /radio?station=kiss-fm or /radio/kiss-fm)
   useEffect(() => {
-    const targetSlug = searchParams.get('station');
+    const targetSlug = searchParams.get('station') || routeSlug;
     if (targetSlug && stations.length > 0) {
       const match = stations.find(
         (s) =>
@@ -72,7 +75,7 @@ export const RadioPage: React.FC = () => {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     }
-  }, [searchParams, stations, playStation]);
+  }, [searchParams, routeSlug, stations, playStation]);
 
   useEffect(() => {
     async function load() {
@@ -109,7 +112,7 @@ export const RadioPage: React.FC = () => {
     setActiveStation(station);
     try {
       const slug = station.slug || String(station.id);
-      window.history.replaceState({}, '', `/radio?station=${encodeURIComponent(slug)}`);
+      window.history.replaceState({}, '', `/radio/${encodeURIComponent(slug)}`);
     } catch {}
     if (!user) {
       playStation(station);
@@ -118,6 +121,11 @@ export const RadioPage: React.FC = () => {
     } else {
       playStation(station);
     }
+  };
+
+  const stationShareUrl = (station: Station) => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://benix.space';
+    return `${origin}/radio/${encodeURIComponent(station.slug || String(station.id))}`;
   };
 
   const countryOptions = useMemo(() => {
@@ -169,7 +177,7 @@ export const RadioPage: React.FC = () => {
         title={activeStation?.name ? `${activeStation.name} Live Radio — BenixSpace` : "Live Radio Stations & Audio Streams — BenixSpace"}
         description={activeStation?.description || "Listen to 24/7 live Rwandan radio stations. Stream Kiss FM, Radio Rwanda, Flash FM, Radio 10, Royal FM, KT Radio, and Radio Maria online in pristine quality."}
         ogImage={activeStation?.logo_url || stations[0]?.logo_url || undefined}
-        canonicalUrl={activeStation?.slug ? `https://benix.space/radio?station=${encodeURIComponent(activeStation.slug)}` : undefined}
+        canonicalUrl={activeStation?.slug ? `https://benix.space/radio/${encodeURIComponent(activeStation.slug)}` : undefined}
       />
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
@@ -291,6 +299,14 @@ export const RadioPage: React.FC = () => {
                 >
                   <Headphones className="w-4 h-4" />
                   Open Live Audio Player
+                </button>
+                <button
+                  onClick={() => setShareStation(activeStation)}
+                  className="w-full mt-2 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-2 transition-all border border-slate-700"
+                  title={`Share ${activeStation.name}`}
+                >
+                  <Share2 className="w-4 h-4 text-emerald-400" />
+                  Share Station on WhatsApp
                 </button>
               </div>
             )}
@@ -433,6 +449,16 @@ export const RadioPage: React.FC = () => {
                           >
                             <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-pink-500 text-pink-500' : ''}`} />
                           </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setShareStation(station);
+                            }}
+                            className="w-7 h-7 rounded-full bg-black/40 flex items-center justify-center text-slate-400 hover:text-purple-300 transition-colors"
+                            title={`Share ${station.name}`}
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
 
@@ -510,6 +536,15 @@ export const RadioPage: React.FC = () => {
         onSuccess={() => {
           setWizardTarget(null);
         }}
+      />
+
+      <ShareSheet
+        open={!!shareStation}
+        onClose={() => setShareStation(null)}
+        url={shareStation ? stationShareUrl(shareStation) : ''}
+        title={shareStation ? `${shareStation.name} — Live Radio on BenixSpace` : 'Live Radio on BenixSpace'}
+        text={shareStation?.description}
+        imageUrl={shareStation?.logo_url}
       />
     </div>
   );

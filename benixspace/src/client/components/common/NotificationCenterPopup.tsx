@@ -154,9 +154,9 @@ export const NotificationCenterPopup: React.FC = () => {
   if (!visible || !notification) return null;
 
   return (
-    <div className="fixed inset-0 z-[200] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-lg rounded-3xl bg-[#0F141F] border border-blue-500/40 shadow-2xl overflow-hidden animate-in zoom-in-95">
-        <div className="p-5 border-b border-slate-800 flex items-start justify-between gap-3 bg-gradient-to-r from-blue-950/40 to-transparent">
+    <div className="fixed inset-0 z-[200] bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-3xl bg-[#0F141F] border border-blue-500/40 shadow-2xl animate-in zoom-in-95 my-auto">
+        <div className="p-4 border-b border-slate-800 flex items-start justify-between gap-3 bg-gradient-to-r from-blue-950/40 to-transparent">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 rounded-2xl bg-blue-500/20 border border-blue-500/40 flex items-center justify-center text-blue-300 shrink-0">
               <Bell className="w-5 h-5" />
@@ -178,7 +178,7 @@ export const NotificationCenterPopup: React.FC = () => {
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-4 space-y-3">
           <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-line">{notification.message}</p>
 
           {notification.action_url && (
@@ -193,22 +193,22 @@ export const NotificationCenterPopup: React.FC = () => {
             </a>
           )}
 
-          <div className="rounded-2xl overflow-hidden border border-slate-800 bg-[#0B0F18] p-2">
-            <SmartAdSlot format="auto" minHeight={70} maxHeight={150} label="Sponsored" />
+          <div className="rounded-xl overflow-hidden border border-slate-800 bg-[#0B0F18] p-1.5 max-h-[84px] flex items-center justify-center">
+            <SmartAdSlot format="auto" minHeight={50} maxHeight={80} label="Sponsored" />
           </div>
 
           <div className="flex flex-col sm:flex-row gap-2 pt-1">
             <button
               type="button"
               onClick={closePopup}
-              className="flex-1 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs transition"
+              className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs transition"
             >
               OK
             </button>
             <button
               type="button"
               onClick={dismissForever}
-              className="flex-1 py-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 font-bold text-xs transition"
+              className="flex-1 py-2.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 font-bold text-xs transition"
             >
               Don't show again
             </button>

@@ -201,7 +201,7 @@ export const AdminDashboardPage: React.FC = () => {
   const [approvingBlogId, setApprovingBlogId] = useState<string | null>(null);
 
   // Monetization & Creators Control State
-  const [monetizationSettings, setMonetizationSettings] = useState({ requiredWatchHours: 300, requiredSubscribers: 30 });
+  const [monetizationSettings, setMonetizationSettings] = useState({ requiredPosts: 10, requiredWatchMinutes: 300, windowDays: 30 });
   const [savingSettings, setSavingSettings] = useState(false);
   const [creatorsList, setCreatorsList] = useState<AdminCreatorRecord[]>([]);
   const [loadingCreators, setLoadingCreators] = useState(false);
@@ -485,8 +485,9 @@ export const AdminDashboardPage: React.FC = () => {
       if (setRes.ok) {
         const sData = await setRes.json();
         setMonetizationSettings({
-          requiredWatchHours: sData.requiredWatchHours || 300,
-          requiredSubscribers: sData.requiredSubscribers || 30
+          requiredPosts: sData.requiredPosts || 10,
+          requiredWatchMinutes: sData.requiredWatchMinutes || 300,
+          windowDays: sData.windowDays || 30
         });
       }
       if (creRes.ok) {
@@ -2624,7 +2625,7 @@ export const AdminDashboardPage: React.FC = () => {
                     <option value="active">Active (Monetized & Eligible for Ad Revenue)</option>
                     <option value="paused">Paused (Monetization Paused with Warning Notice)</option>
                     <option value="suspended">Suspended (Monetization Terminated)</option>
-                    <option value="auto">Auto (Calculate via Watch Hours & Subs Thresholds)</option>
+                    <option value="auto">Auto (Calculate via Monthly Posts &amp; Watch Minutes Thresholds)</option>
                   </select>
                 </div>
 

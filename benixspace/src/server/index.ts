@@ -4753,6 +4753,7 @@ app.get('/api/shorts/feed', async (req, res) => {
         s.author_name as "authorName", 
         s.author_avatar as "authorAvatar",
         s.media_url as "mediaUrl", 
+        s.thumbnail_url as "thumbnailUrl",
         COALESCE(s.caption, 'Benix Moment') as title, 
         COALESCE(s.media_type, 'image') as "mediaType",
         COALESCE(s.duration, 5.0) as duration, 
@@ -5054,6 +5055,7 @@ async function ensureStoriesTable() {
       author_name TEXT NOT NULL,
       author_avatar TEXT,
       media_url TEXT NOT NULL,
+      thumbnail_url TEXT,
       caption TEXT,
       media_type VARCHAR(50) DEFAULT 'image',
       duration NUMERIC(6,2) DEFAULT 5.0,
@@ -5070,6 +5072,7 @@ async function ensureStoriesTable() {
       author_name TEXT NOT NULL,
       author_avatar TEXT,
       media_url TEXT NOT NULL,
+      thumbnail_url TEXT,
       caption TEXT,
       media_type VARCHAR(50) DEFAULT 'image',
       duration NUMERIC(6,2) DEFAULT 5.0,
@@ -5085,23 +5088,28 @@ async function ensureStoriesTable() {
   await query("ALTER TABLE core_stories ADD COLUMN IF NOT EXISTS duration NUMERIC(6,2) DEFAULT 5.0;").catch(() => {});
   await query("ALTER TABLE core_stories ADD COLUMN IF NOT EXISTS views INT DEFAULT 0;").catch(() => {});
   await query("ALTER TABLE core_stories ADD COLUMN IF NOT EXISTS likes INT DEFAULT 0;").catch(() => {});
+  await query("ALTER TABLE core_stories ADD COLUMN IF NOT EXISTS thumbnail_url TEXT;").catch(() => {});
   await query("ALTER TABLE stories ADD COLUMN IF NOT EXISTS media_type VARCHAR(50) DEFAULT 'image';").catch(() => {});
   await query("ALTER TABLE stories ADD COLUMN IF NOT EXISTS duration NUMERIC(6,2) DEFAULT 5.0;").catch(() => {});
   await query("ALTER TABLE stories ADD COLUMN IF NOT EXISTS views INT DEFAULT 0;").catch(() => {});
+  await query("ALTER TABLE stories ADD COLUMN IF NOT EXISTS thumbnail_url TEXT;").catch(() => {});
 }
 
 // 24-Hour Auto-Expiring Stories Background Cleanup Routine (directly deletes media from Cloudflare R2)
 async function cleanupExpiredStories() {
   try {
     const expiredRes = await query(`
-      SELECT media_url FROM core_stories WHERE expires_at <= CURRENT_TIMESTAMP
+      SELECT media_url, thumbnail_url FROM core_stories WHERE expires_at <= CURRENT_TIMESTAMP
       UNION
-      SELECT media_url FROM stories WHERE expires_at <= CURRENT_TIMESTAMP
+      SELECT media_url, NULL as thumbnail_url FROM stories WHERE expires_at <= CURRENT_TIMESTAMP
     `).catch(() => ({ rows: [] }));
 
     for (const row of expiredRes.rows || []) {
       if (row.media_url && typeof row.media_url === 'string') {
         await StorageService.deleteFile(row.media_url).catch(() => {});
+      }
+      if (row.thumbnail_url && typeof row.thumbnail_url === 'string' && row.thumbnail_url !== row.media_url) {
+        await StorageService.deleteFile(row.thumbnail_url).catch(() => {});
       }
     }
 
@@ -5123,7 +5131,7 @@ app.get('/api/stories', async (req, res) => {
 
     const result = await query(
       `SELECT id, user_id as "authorId", author_name as "authorName", author_avatar as "authorAvatar",
-              media_url as "mediaUrl", caption, COALESCE(media_type, 'image') as "mediaType",
+              media_url as "mediaUrl", thumbnail_url as "thumbnailUrl", caption, COALESCE(media_type, 'image') as "mediaType",
               COALESCE(duration, 5.0) as duration, COALESCE(views, 0) as views, created_at,
               to_char(created_at, 'HH12:MI AM') as timestamp
        FROM core_stories
@@ -5139,6 +5147,29 @@ app.get('/api/stories', async (req, res) => {
   }
 });
 
+// GET a single active story (used for share/deep links such as /story/:id)
+app.get('/api/stories/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    await ensureStoriesTable();
+    const result = await query(
+      `SELECT id, user_id as "authorId", author_name as "authorName", author_avatar as "authorAvatar",
+              media_url as "mediaUrl", thumbnail_url as "thumbnailUrl", caption, COALESCE(media_type, 'image') as "mediaType",
+              COALESCE(duration, 5.0) as duration, COALESCE(views, 0) as views, created_at,
+              to_char(created_at, 'HH12:MI AM') as timestamp
+       FROM core_stories
+       WHERE id = $1 AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+       LIMIT 1`,
+      [id]
+    );
+    const story = result.rows?.[0];
+    if (!story) return res.status(404).json({ error: 'Story not found or expired.' });
+    return res.json({ success: true, story });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
 // GET creator's own stories (active & past) for Creator Studio
 app.get('/api/creator/stories', authenticateToken, async (req: AuthenticatedRequest, res) => {
   try {
@@ -5147,7 +5178,7 @@ app.get('/api/creator/stories', authenticateToken, async (req: AuthenticatedRequ
 
     const result = await query(
       `SELECT id, user_id as "authorId", author_name as "authorName", author_avatar as "authorAvatar",
-              media_url as "mediaUrl", caption, COALESCE(media_type, 'image') as "mediaType",
+              media_url as "mediaUrl", thumbnail_url as "thumbnailUrl", caption, COALESCE(media_type, 'image') as "mediaType",
               COALESCE(duration, 5.0) as duration, COALESCE(views, 0) as views,
               created_at as "createdAt", expires_at as "expiresAt",
               (expires_at < CURRENT_TIMESTAMP) as "isExpired"
@@ -5273,12 +5304,18 @@ app.post('/api/stories/:id/repost', authenticateToken, async (req: Authenticated
     const old = storyRes.rows[0];
     const newId = 'story-' + Date.now();
     const lifespanHours = Number(await getSystemSetting('story_lifespan_hours', '24')) || 24;
+    const repostThumbnail = old.thumbnail_url || (String(old.media_type || '').toLowerCase() === 'video' ? null : old.media_url);
 
     await query(
-      `INSERT INTO core_stories (id, user_id, author_name, author_avatar, media_url, caption, media_type, duration, views, created_at, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP + ($9 || ' hours')::INTERVAL)`,
-      [newId, userId, old.author_name, old.author_avatar, old.media_url, old.caption, old.media_type || 'image', old.duration || 5.0, String(lifespanHours)]
+      `INSERT INTO core_stories (id, user_id, author_name, author_avatar, media_url, thumbnail_url, caption, media_type, duration, views, created_at, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP + ($10 || ' hours')::INTERVAL)`,
+      [newId, userId, old.author_name, old.author_avatar, old.media_url, repostThumbnail, old.caption, old.media_type || 'image', old.duration || 5.0, String(lifespanHours)]
     );
+    await query(
+      `INSERT INTO stories (id, user_id, author_name, author_avatar, media_url, thumbnail_url, caption, media_type, duration, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP + ($10 || ' hours')::INTERVAL)`,
+      [newId, userId, old.author_name, old.author_avatar, old.media_url, repostThumbnail, old.caption, old.media_type || 'image', old.duration || 5.0, String(lifespanHours)]
+    ).catch(() => {});
     await recordCreatorStoryEvent(newId, userId, Number(old.duration) || 5, 0);
 
     return res.json({ success: true, message: `Story reposted successfully for ${lifespanHours} hours!`, newStoryId: newId });
@@ -5302,7 +5339,7 @@ app.delete('/api/stories/:id', authenticateToken, async (req: AuthenticatedReque
 // POST real user story to PostgreSQL core_stories table
 app.post('/api/stories', authenticateToken, async (req: AuthenticatedRequest, res) => {
   try {
-    const { mediaUrl, caption, mediaType, duration } = req.body;
+    const { mediaUrl, caption, mediaType, duration, thumbnailUrl } = req.body;
     if (!mediaUrl) return res.status(400).json({ error: 'Story media is required.' });
 
     const determinedType = mediaType || (mediaUrl.startsWith('data:video') || /\.(mp4|webm|mov|ogg)(\?.*)?$/i.test(mediaUrl) ? 'video' : 'image');
@@ -5344,17 +5381,41 @@ app.post('/api/stories', authenticateToken, async (req: AuthenticatedRequest, re
       }
     }
 
+    // Store a share/social thumbnail for video stories so WhatsApp/Google previews load an image
+    let finalThumbUrl: string | null = null;
+    if (thumbnailUrl && typeof thumbnailUrl === 'string' && thumbnailUrl.trim()) {
+      finalThumbUrl = thumbnailUrl.trim();
+      if (finalThumbUrl.startsWith('data:')) {
+        try {
+          const commaIdx = finalThumbUrl.indexOf(',');
+          const header = finalThumbUrl.substring(0, commaIdx);
+          const b64 = finalThumbUrl.substring(commaIdx + 1);
+          const mime = header.replace(/^data:/, '').replace(/;base64$/, '') || 'image/jpeg';
+          const buf = Buffer.from(b64, 'base64');
+          const ext = mime.split('/')[1]?.split(';')[0] || 'jpg';
+          const uploadedThumb = await StorageService.uploadFile(`story_thumb_${storyId}.${ext}`, mime, buf, 'stories');
+          finalThumbUrl = uploadedThumb.fileUrl;
+        } catch (thumbErr: any) {
+          console.warn('Story thumbnail R2 upload notice:', thumbErr?.message);
+          finalThumbUrl = null;
+        }
+      }
+    }
+    if (!finalThumbUrl && determinedType === 'image') {
+      finalThumbUrl = finalUrl;
+    }
+
     const lifespanHours = Number(await getSystemSetting('story_lifespan_hours', '24')) || 24;
 
     await query(
-      `INSERT INTO core_stories (id, user_id, author_name, author_avatar, media_url, caption, media_type, duration, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP + ($9 || ' hours')::INTERVAL)`,
-      [storyId, req.user!.id, authorName, authorAvatar, finalUrl, caption || '', determinedType, finalDuration, String(lifespanHours)]
+      `INSERT INTO core_stories (id, user_id, author_name, author_avatar, media_url, thumbnail_url, caption, media_type, duration, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP + ($10 || ' hours')::INTERVAL)`,
+      [storyId, req.user!.id, authorName, authorAvatar, finalUrl, finalThumbUrl, caption || '', determinedType, finalDuration, String(lifespanHours)]
     );
     await query(
-      `INSERT INTO stories (id, user_id, author_name, author_avatar, media_url, caption, media_type, duration, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP + ($9 || ' hours')::INTERVAL)`,
-      [storyId, req.user!.id, authorName, authorAvatar, finalUrl, caption || '', determinedType, finalDuration, String(lifespanHours)]
+      `INSERT INTO stories (id, user_id, author_name, author_avatar, media_url, thumbnail_url, caption, media_type, duration, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP + ($10 || ' hours')::INTERVAL)`,
+      [storyId, req.user!.id, authorName, authorAvatar, finalUrl, finalThumbUrl, caption || '', determinedType, finalDuration, String(lifespanHours)]
     ).catch(() => {});
     await recordCreatorStoryEvent(storyId, req.user!.id, finalDuration, 0);
 
@@ -5364,6 +5425,7 @@ app.post('/api/stories', authenticateToken, async (req: AuthenticatedRequest, re
       authorName,
       authorAvatar,
       mediaUrl,
+      thumbnailUrl: finalThumbUrl,
       caption: caption || '',
       mediaType: determinedType,
       duration: finalDuration,
@@ -13135,46 +13197,7 @@ app.get('/api/search', async (req, res) => {
   }
 });
 
-// Global SEO Sitemap
-app.get('/sitemap.xml', async (req, res) => {
-  try {
-    const baseUrl = process.env.APP_URL || 'https://benix.space';
-    const staticPages = [
-      '', '/tv', '/radio', '/games',
-      '/projects', '/services', '/about', '/blog', '/contact', '/privacy'
-    ];
-
-    let xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n`;
-    staticPages.forEach((p) => {
-      xml += `  <url><loc>${baseUrl}${p}</loc><changefreq>daily</changefreq><priority>0.8</priority></url>\n`;
-    });
-
-    try {
-      await ensureArticleSchema();
-      const artRes = await query(
-        "SELECT slug, COALESCE(updated_at, published_at, created_at) as lastmod FROM articles WHERE status = 'published' ORDER BY COALESCE(published_at, created_at) DESC LIMIT 500"
-      );
-      for (const row of artRes.rows || []) {
-        if (!row.slug) continue;
-        const lastmod = row.lastmod ? new Date(row.lastmod).toISOString() : new Date().toISOString();
-        const safeSlug = encodeURIComponent(String(row.slug));
-        xml += `  <url><loc>${baseUrl}/blog/${safeSlug}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>0.9</priority></url>\n`;
-      }
-    } catch {}
-
-    xml += `</urlset>`;
-    res.header('Content-Type', 'application/xml');
-    return res.send(xml);
-  } catch {
-    return res.status(500).send('Error');
-  }
-});
-
-app.get('/robots.txt', (req, res) => {
-  const baseUrl = process.env.APP_URL || 'https://benix.space';
-  res.header('Content-Type', 'text/plain');
-  return res.send(`User-agent: *\nAllow: /\nDisallow: /admin\nSitemap: ${baseUrl}/sitemap.xml`);
-});
+// Global SEO sitemap & robots are registered once below (see SEO / OpenGraph section).
 
 // ==================== 8B. ADVANCED ECOSYSTEM & ADMIN EXTENSIONS ==================== //
 
@@ -14700,9 +14723,15 @@ Sitemap: https://benix.space/sitemap.xml
 
 app.get('/sitemap.xml', async (req, res) => {
   try {
+    const baseUrl = (process.env.APP_URL || 'https://benix.space').replace(/\/$/, '');
     let videoUrlsXml = '';
     let productUrlsXml = '';
     let trackUrlsXml = '';
+    let blogUrlsXml = '';
+    let storyUrlsXml = '';
+    let stationUrlsXml = '';
+    let postUrlsXml = '';
+    const escXml = (value: any) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 
     // 1. Fetch User Videos & Sample Videos for Google Video Schema
     try {
@@ -14720,15 +14749,18 @@ app.get('/sitemap.xml', async (req, res) => {
 
         videoUrlsXml += `
   <url>
-    <loc>https://benix.space/videos/${vidId}</loc>
+    <loc>${baseUrl}/videos/${encodeURIComponent(String(vidId))}</loc>
     <changefreq>daily</changefreq>
     <priority>0.9</priority>
+    <image:image>
+      <image:loc>${escXml(vThumb)}</image:loc>
+    </image:image>
     <video:video>
-      <video:thumbnail_loc>${vThumb}</video:thumbnail_loc>
-      <video:title>${vTitle}</video:title>
-      <video:description>${vDesc}</video:description>
-      <video:content_loc>${vMedia}</video:content_loc>
-      <video:publication_date>${vDate}</video:publication_date>
+      <video:thumbnail_loc>${escXml(vThumb)}</video:thumbnail_loc>
+      <video:title>${escXml(vTitle)}</video:title>
+      <video:description>${escXml(vDesc)}</video:description>
+      <video:content_loc>${escXml(vMedia)}</video:content_loc>
+      <video:publication_date>${escXml(vDate)}</video:publication_date>
       <video:family_friendly>yes</video:family_friendly>
     </video:video>
   </url>`;
@@ -14769,13 +14801,110 @@ app.get('/sitemap.xml', async (req, res) => {
 
     // 3. Voxify Music Tracks
     try {
-      const trackRes = await query('SELECT id, title, artist, updated_at FROM voxify_tracks ORDER BY updated_at DESC LIMIT 100');
+      const trackRes = await query('SELECT id, title, artist, cover_art_url, updated_at FROM voxify_tracks ORDER BY updated_at DESC LIMIT 100');
       for (const t of (trackRes.rows || [])) {
+        const cover = t.cover_art_url && !/^https?:\/\//i.test(t.cover_art_url) ? `${baseUrl}${t.cover_art_url.startsWith('/') ? '' : '/'}${t.cover_art_url}` : t.cover_art_url;
         trackUrlsXml += `
   <url>
-    <loc>https://benix.space/music/${t.id}</loc>
+    <loc>${baseUrl}/music/${encodeURIComponent(String(t.id))}</loc>
     <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
+    <priority>0.8</priority>${cover ? `
+    <image:image>
+      <image:loc>${escXml(cover)}</image:loc>
+      <image:title>${escXml(t.title || 'Voxify Track')}</image:title>
+    </image:image>` : ''}
+  </url>`;
+      }
+    } catch {}
+
+    // 3b. Sponsored Posts / Ads
+    try {
+      const adRes = await query("SELECT id, title, media_url, created_at FROM core_custom_ads WHERE COALESCE(status, 'active') = 'active' ORDER BY created_at DESC LIMIT 200");
+      for (const ad of (adRes.rows || [])) {
+        const img = ad.media_url && !/^https?:\/\//i.test(ad.media_url) ? `${baseUrl}${ad.media_url.startsWith('/') ? '' : '/'}${ad.media_url}` : ad.media_url;
+        postUrlsXml += `
+  <url>
+    <loc>${baseUrl}/ad/${encodeURIComponent(String(ad.id))}</loc>
+    <lastmod>${ad.created_at ? new Date(ad.created_at).toISOString() : new Date().toISOString()}</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.6</priority>${img ? `
+    <image:image>
+      <image:loc>${escXml(img)}</image:loc>
+      <image:title>${escXml(ad.title || 'BenixSpace Post')}</image:title>
+    </image:image>` : ''}
+  </url>`;
+      }
+    } catch {}
+
+    // 4. Blog Articles (with featured images for Google & social previews)
+    try {
+      await ensureArticleSchema();
+      const artRes = await query(
+        "SELECT slug, title, summary, content, featured_image_url, og_image_url, COALESCE(updated_at, published_at, created_at) as lastmod FROM articles WHERE status = 'published' ORDER BY COALESCE(published_at, created_at) DESC LIMIT 500"
+      );
+      for (const a of (artRes.rows || [])) {
+        if (!a.slug) continue;
+        const lastmod = a.lastmod ? new Date(a.lastmod).toISOString() : new Date().toISOString();
+        let artImg = a.og_image_url || a.featured_image_url || '';
+        if (!artImg && a.content) {
+          const m = String(a.content).match(/<img[^>]+src=["']([^"']+)["']/i);
+          if (m) artImg = m[1];
+        }
+        if (artImg && artImg.startsWith('/')) artImg = `${baseUrl}${artImg}`;
+        blogUrlsXml += `
+  <url>
+    <loc>${baseUrl}/blog/${encodeURIComponent(String(a.slug))}</loc>
+    <lastmod>${lastmod}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>${artImg ? `
+    <image:image>
+      <image:loc>${escXml(artImg)}</image:loc>
+      <image:title>${escXml(a.title || 'BenixSpace Blog')}</image:title>
+    </image:image>` : ''}
+  </url>`;
+      }
+    } catch {}
+
+    // 5. Active Stories (shareable /story/:id links)
+    try {
+      await ensureStoriesTable();
+      const stRes = await query(
+        "SELECT id, author_name, caption, media_url, thumbnail_url, media_type, created_at FROM core_stories WHERE (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP) ORDER BY created_at DESC LIMIT 300"
+      );
+      for (const s of (stRes.rows || [])) {
+        const isVid = String(s.media_type || '').toLowerCase() === 'video' || /\.(mp4|webm|mov|ogg)(\?.*)?$/i.test(String(s.media_url || ''));
+        const img = s.thumbnail_url || (!isVid ? s.media_url : '');
+        const absImg = img && !/^https?:\/\//i.test(img) ? `${baseUrl}${img.startsWith('/') ? '' : '/'}${img}` : img;
+        storyUrlsXml += `
+  <url>
+    <loc>${baseUrl}/story/${encodeURIComponent(String(s.id))}</loc>
+    <lastmod>${s.created_at ? new Date(s.created_at).toISOString() : new Date().toISOString()}</lastmod>
+    <changefreq>hourly</changefreq>
+    <priority>0.75</priority>${absImg ? `
+    <image:image>
+      <image:loc>${escXml(absImg)}</image:loc>
+      <image:title>${escXml(s.caption || `Story by ${s.author_name || 'BenixSpace creator'}`)}</image:title>
+    </image:image>` : ''}
+  </url>`;
+      }
+    } catch {}
+
+    // 6. Live TV & Radio Stations
+    try {
+      const stRes = await query("SELECT id, name, slug, station_type, description, logo_url FROM stations WHERE is_active = true ORDER BY station_type, display_order, name LIMIT 500");
+      for (const st of (stRes.rows || [])) {
+        const typePath = String(st.station_type || '').toUpperCase() === 'RADIO' ? 'radio' : 'tv';
+        const slug = st.slug || String(st.id);
+        const logo = st.logo_url && !/^https?:\/\//i.test(st.logo_url) ? `${baseUrl}${st.logo_url.startsWith('/') ? '' : '/'}${st.logo_url}` : st.logo_url;
+        stationUrlsXml += `
+  <url>
+    <loc>${baseUrl}/${typePath}/${encodeURIComponent(String(slug))}</loc>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>${logo ? `
+    <image:image>
+      <image:loc>${escXml(logo)}</image:loc>
+      <image:title>${escXml(st.name || 'BenixSpace Station')}</image:title>
+    </image:image>` : ''}
   </url>`;
       }
     } catch {}
@@ -14784,8 +14913,10 @@ app.get('/sitemap.xml', async (req, res) => {
       '',
       '/videos',
       '/shorts',
+      '/posts',
       '/tv',
       '/radio',
+      '/music',
       '/games',
       '/pay',
       '/cloud',
@@ -14806,16 +14937,21 @@ app.get('/sitemap.xml', async (req, res) => {
 
     const staticXml = staticRoutes.map(route => `
   <url>
-    <loc>https://benix.space${route}</loc>
+    <loc>${baseUrl}${route}</loc>
     <changefreq>daily</changefreq>
     <priority>${route === '' ? '1.0' : '0.8'}</priority>
   </url>`).join('');
 
     const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"
         xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">
   ${staticXml}
+  ${blogUrlsXml}
   ${videoUrlsXml}
+  ${storyUrlsXml}
+  ${stationUrlsXml}
+  ${postUrlsXml}
   ${trackUrlsXml}
   ${productUrlsXml}
 </urlset>`;
@@ -14847,6 +14983,19 @@ function metaEsc(value: any): string {
 
 function stripHtmlText(value: any): string {
   return String(value || '').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function extractYouTubeIdFromUrl(value: any): string {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  if (/^[A-Za-z0-9_-]{11}$/.test(raw)) return raw;
+  const match = raw.match(/(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|v\/|e\/))([A-Za-z0-9_-]{11})/i);
+  return match?.[1] || '';
+}
+
+function firstImageFromHtml(html: any): string {
+  const match = String(html || '').match(/<img[^>]+src=["']([^"']+)["']/i);
+  return match?.[1] || '';
 }
 
 async function getPlatformBrandingForMeta(): Promise<{
@@ -14885,7 +15034,7 @@ async function getPlatformBrandingForMeta(): Promise<{
 
 app.use(async (req, res, next) => {
   const ua = (req.headers['user-agent'] || '').toLowerCase();
-  const isBot = /whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|bingbot|yandex|applebot|pinterest|embedly/i.test(ua);
+  const isBot = /whatsapp|facebookexternalhit|facebot|twitterbot|telegrambot|linkedinbot|slackbot|discordbot|googlebot|google-inspectiontool|googleother|bingbot|yandex|applebot|pinterest|embedly/i.test(ua);
   if (!isBot || req.method !== 'GET' || req.path.startsWith('/api') || req.path.startsWith('/uploads') || req.path.includes('.')) {
     return next();
   }
@@ -14900,7 +15049,7 @@ app.use(async (req, res, next) => {
     let videoUrl = '';
     let jsonLd: any = null;
     const canonicalQuery = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
-    const canonicalUrl = `https://benix.space${req.path}${canonicalQuery}`;
+    let canonicalUrl = `https://benix.space${req.path}${canonicalQuery}`;
     const keywords = `${siteName}, live TV Rwanda, radio FM Rwanda, RollDice, Benix Pay, Benix Cloud, video streaming, shorts, creator videos, central wallet, share and earn, advertising, sponsored ads, digital marketing, Rwanda, Kigali, RTV, Kiss FM`;
 
     // Content-specific OpenGraph metadata
@@ -14917,7 +15066,8 @@ app.use(async (req, res, next) => {
           const articleTitle = article.seo_title || article.title || 'Article';
           title = `${articleTitle} — ${siteName} Blog`;
           description = article.seo_description || article.summary || stripHtmlText(article.content).slice(0, 160) || `Read ${articleTitle} on ${siteName}.`;
-          imageUrl = absoluteAssetUrl(article.og_image_url || article.featured_image_url, imageUrl);
+          imageUrl = absoluteAssetUrl(article.og_image_url || article.featured_image_url || firstImageFromHtml(article.content), imageUrl);
+          canonicalUrl = `https://benix.space/blog/${encodeURIComponent(String(article.slug || pathSlug))}`;
           jsonLd = {
             '@context': 'https://schema.org',
             '@type': 'Article',
@@ -14963,6 +15113,20 @@ app.use(async (req, res, next) => {
       title = station?.name ? `${station.name} Live TV Stream — ${siteName}` : `Live TV & Radio Broadcasts — ${siteName}`;
       description = station?.description || 'Stream official live Rwandan television stations including RTV, KC2, and live radio stations in high definition.';
       if (station?.logo_url) imageUrl = absoluteAssetUrl(station.logo_url, imageUrl);
+      const tvSlug = station?.slug || stationSlug;
+      if (tvSlug && stationSlug) canonicalUrl = `https://benix.space/tv/${encodeURIComponent(String(tvSlug))}`;
+      if (station) {
+        jsonLd = {
+          '@context': 'https://schema.org',
+          '@type': 'TelevisionStation',
+          name: station.name,
+          description,
+          image: imageUrl,
+          logo: imageUrl,
+          url: canonicalUrl,
+          broadcastAffiliateOf: { '@type': 'Organization', name: siteName, url: 'https://benix.space' }
+        };
+      }
     } else if (req.path === '/radio' || req.path.startsWith('/radio')) {
       const stationSlug = String(req.query.station || req.path.split('/')[2] || '').trim();
       let station: any = null;
@@ -14982,6 +15146,76 @@ app.use(async (req, res, next) => {
       title = station?.name ? `${station.name} Live Radio — ${siteName}` : `Live Radio Stations & Audio Streams — ${siteName}`;
       description = station?.description || 'Listen to 24/7 live Rwandan radio stations. Stream Kiss FM, Radio Rwanda, Flash FM and more online.';
       if (station?.logo_url) imageUrl = absoluteAssetUrl(station.logo_url, imageUrl);
+      const radioSlug = station?.slug || stationSlug;
+      if (radioSlug && stationSlug) canonicalUrl = `https://benix.space/radio/${encodeURIComponent(String(radioSlug))}`;
+      if (station) {
+        jsonLd = {
+          '@context': 'https://schema.org',
+          '@type': 'RadioStation',
+          name: station.name,
+          description,
+          image: imageUrl,
+          logo: imageUrl,
+          url: canonicalUrl,
+          broadcastAffiliateOf: { '@type': 'Organization', name: siteName, url: 'https://benix.space' }
+        };
+      }
+    } else if (req.path.startsWith('/story/') || req.path.startsWith('/stories/') || (req.path === '/' && req.query.storyId)) {
+      const storyId = req.path.startsWith('/story')
+        ? decodeURIComponent(req.path.split('/')[2] || '')
+        : String(req.query.storyId || '');
+      if (storyId) {
+        try { await ensureStoriesTable(); } catch {}
+        const sRes = await query(
+          'SELECT * FROM core_stories WHERE id::text = $1 LIMIT 1',
+          [storyId]
+        ).catch(() => ({ rows: [] as any[] }));
+        const story = sRes.rows?.[0];
+        if (story) {
+          const isStoryVideo = String(story.media_type || '').toLowerCase() === 'video' || /\.(mp4|webm|mov|ogg)(\?.*)?$/i.test(String(story.media_url || ''));
+          const rawStoryImg = story.thumbnail_url || story.media_url;
+          const storyTitle = story.caption ? `${String(story.caption).slice(0, 70)} — Story by ${story.author_name || 'BenixSpace'}` : `Story by ${story.author_name || 'BenixSpace creator'}`;
+          title = `${storyTitle} | ${siteName}`;
+          description = story.caption || `Watch this story by ${story.author_name || 'a BenixSpace creator'} on ${siteName}.`;
+          if (rawStoryImg && (!isStoryVideo || story.thumbnail_url)) {
+            imageUrl = absoluteAssetUrl(rawStoryImg, imageUrl);
+          }
+          if (isStoryVideo && story.media_url) {
+            videoUrl = absoluteAssetUrl(story.media_url, '');
+            ogType = 'video.other';
+            if (!story.thumbnail_url && !String(story.media_url).startsWith('data:')) {
+              imageUrl = brand.ogDefaultUrl || imageUrl;
+            }
+          } else {
+            ogType = 'article';
+          }
+          canonicalUrl = `https://benix.space/story/${encodeURIComponent(String(story.id))}`;
+          jsonLd = {
+            '@context': 'https://schema.org',
+            '@type': isStoryVideo ? 'VideoObject' : 'ImageObject',
+            ...(isStoryVideo
+              ? {
+                  name: storyTitle,
+                  description,
+                  thumbnailUrl: imageUrl,
+                  uploadDate: story.created_at || new Date().toISOString(),
+                  contentUrl: story.media_url,
+                  embedUrl: canonicalUrl
+                }
+              : {
+                  name: storyTitle,
+                  description,
+                  contentUrl: imageUrl,
+                  url: canonicalUrl
+                }),
+            author: { '@type': 'Person', name: story.author_name || 'BenixSpace Creator' },
+            publisher: { '@type': 'Organization', name: siteName, logo: { '@type': 'ImageObject', url: brand.logoUrl } }
+          };
+        } else {
+          title = `Story — ${siteName}`;
+          description = `Watch shared stories and moments on ${siteName}.`;
+        }
+      }
     } else
 
     // Route matching
@@ -15004,22 +15238,31 @@ app.use(async (req, res, next) => {
       if (foundVid) {
         title = `${foundVid.title} — Watch on ${siteName}`;
         description = foundVid.description || `Watch ${foundVid.title} by ${foundVid.creator || foundVid.author_name || siteName} in HD.`;
+        const ytIdForMeta = extractYouTubeIdFromUrl(foundVid.id) || extractYouTubeIdFromUrl(foundVid.media_url) || extractYouTubeIdFromUrl(foundVid.video_url) || extractYouTubeIdFromUrl(foundVid.embed_url);
         const rawThumb = foundVid.thumbnail_url || foundVid.thumbnail || foundVid.thumbnailUrl;
-        const ytFallback = /^[A-Za-z0-9_-]{11}$/.test(String(foundVid.id || '')) ? `https://i.ytimg.com/vi/${foundVid.id}/hqdefault.jpg` : brand.logoUrl;
+        const ytFallback = ytIdForMeta ? `https://i.ytimg.com/vi/${ytIdForMeta}/hqdefault.jpg` : brand.ogDefaultUrl || brand.logoUrl;
         imageUrl = absoluteAssetUrl(rawThumb, ytFallback);
-        videoUrl = foundVid.media_url || foundVid.video_url || (foundVid.id && !foundVid.id.includes('-') ? `https://www.youtube.com/embed/${foundVid.id}` : '');
+        videoUrl = foundVid.media_url || foundVid.video_url || foundVid.embed_url || (ytIdForMeta ? `https://www.youtube.com/embed/${ytIdForMeta}` : '');
+        const canonicalVidId = foundVid.id || vidId;
+        canonicalUrl = `https://benix.space/videos/${encodeURIComponent(String(canonicalVidId))}`;
 
         jsonLd = {
           "@context": "https://schema.org",
           "@type": "VideoObject",
           "name": foundVid.title,
           "description": description,
-          "thumbnailUrl": imageUrl,
+          "thumbnailUrl": [imageUrl],
           "uploadDate": foundVid.created_at || new Date().toISOString(),
-          "contentUrl": videoUrl,
-          "embedUrl": `https://benix.space${req.path}`
+          "duration": foundVid.duration ? `PT${Math.max(1, Number(foundVid.duration) || 60)}S` : undefined,
+          "contentUrl": absoluteAssetUrl(videoUrl, videoUrl),
+          "embedUrl": canonicalUrl,
+          "publisher": { "@type": "Organization", "name": siteName, "logo": { "@type": "ImageObject", "url": brand.logoUrl } }
         };
       }
+    } else if (req.path === '/posts' || req.path.startsWith('/posts/')) {
+      title = `Posts & Moments — ${siteName}`;
+      description = `Watch boosted videos, creator posts and trending moments on ${siteName}.`;
+      imageUrl = brand.heroUrl || brand.ogDefaultUrl;
     } else if (req.path === '/shorts' || req.path.startsWith('/shorts')) {
       title = 'Trending Shorts — BenixSpace Rwanda Quick Clips';
       description = 'Watch viral trending Rwanda shorts, creative moments, comedy, dance, and music clips with instant creator tipping.';
@@ -15142,6 +15385,37 @@ app.use(async (req, res, next) => {
       };
     }
 
+    // Internal links help search engines discover videos, articles, stories and live stations
+    let crawlLinksHtml = '';
+    try {
+      const [crawlVideos, crawlArticles, crawlStations, crawlStories] = await Promise.all([
+        query("SELECT id, title FROM user_videos ORDER BY created_at DESC LIMIT 12").catch(() => ({ rows: [] as any[] })),
+        query("SELECT slug, title FROM articles WHERE status = 'published' ORDER BY COALESCE(published_at, created_at) DESC LIMIT 12").catch(() => ({ rows: [] as any[] })),
+        query("SELECT slug, name, station_type FROM stations WHERE is_active = true ORDER BY display_order ASC, name ASC LIMIT 20").catch(() => ({ rows: [] as any[] })),
+        query("SELECT id, caption, author_name FROM core_stories WHERE (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP) ORDER BY created_at DESC LIMIT 12").catch(() => ({ rows: [] as any[] }))
+      ]);
+      const items: string[] = [];
+      for (const v of crawlVideos.rows || []) {
+        items.push(`<li><a href="https://benix.space/videos/${encodeURIComponent(String(v.id))}" style="color:#38bdf8;">${metaEsc(v.title || 'Video')}</a></li>`);
+      }
+      for (const a of crawlArticles.rows || []) {
+        if (!a.slug) continue;
+        items.push(`<li><a href="https://benix.space/blog/${encodeURIComponent(String(a.slug))}" style="color:#38bdf8;">${metaEsc(a.title || 'Article')}</a></li>`);
+      }
+      for (const st of crawlStations.rows || []) {
+        const typePath = String(st.station_type || '').toUpperCase() === 'RADIO' ? 'radio' : 'tv';
+        const slug = st.slug || String(st.id || '');
+        if (!slug) continue;
+        items.push(`<li><a href="https://benix.space/${typePath}/${encodeURIComponent(String(slug))}" style="color:#38bdf8;">${metaEsc(st.name || 'Station')} — Live ${typePath === 'radio' ? 'Radio' : 'TV'}</a></li>`);
+      }
+      for (const s of crawlStories.rows || []) {
+        items.push(`<li><a href="https://benix.space/story/${encodeURIComponent(String(s.id))}" style="color:#38bdf8;">${metaEsc(s.caption || `Story by ${s.author_name || 'BenixSpace creator'}`)}</a></li>`);
+      }
+      if (items.length) {
+        crawlLinksHtml = `<section style="margin-top:24px;"><h2>Explore on BenixSpace</h2><ul>${items.slice(0, 48).join('')}</ul></section>`;
+      }
+    } catch {}
+
     const safeTitle = metaEsc(title);
     const safeDescription = metaEsc(description);
     const safeImage = metaEsc(imageUrl);
@@ -15169,6 +15443,7 @@ app.use(async (req, res, next) => {
   <title>${safeTitle}</title>
   <meta name="description" content="${safeDescription}" />
   <meta name="keywords" content="${safeKeywords}" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
   <link rel="canonical" href="${safeCanonical}" />
   <link rel="icon" type="image/png" href="${safeFavicon}" />
   <link rel="apple-touch-icon" href="${safeFavicon}" />
@@ -15203,6 +15478,18 @@ app.use(async (req, res, next) => {
   <h1>${safeTitle}</h1>
   <p>${safeDescription}</p>
   <img src="${safeImage}" alt="${safeTitle}" style="max-width:100%;border-radius:12px;" />
+  <nav aria-label="BenixSpace sections" style="margin-top:24px;display:flex;flex-wrap:wrap;gap:12px;">
+    <a href="https://benix.space/" style="color:#38bdf8;">BenixSpace Home</a>
+    <a href="https://benix.space/videos" style="color:#38bdf8;">Videos</a>
+    <a href="https://benix.space/shorts" style="color:#38bdf8;">Shorts &amp; Posts</a>
+    <a href="https://benix.space/blog" style="color:#38bdf8;">Blog</a>
+    <a href="https://benix.space/tv" style="color:#38bdf8;">Live TV</a>
+    <a href="https://benix.space/radio" style="color:#38bdf8;">Live Radio</a>
+    <a href="https://benix.space/music" style="color:#38bdf8;">Music</a>
+    <a href="https://benix.space/games" style="color:#38bdf8;">Games</a>
+  </nav>
+  <p><a href="${safeCanonical}" style="color:#38bdf8;">Open on BenixSpace</a></p>
+  ${crawlLinksHtml}
 </body>
 </html>`;
 

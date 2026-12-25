@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { usePlayer } from '../../context/PlayerContext';
 import { fetchTvStations, deriveStationCountry, type Station } from '../../services/mediaService';
@@ -10,6 +10,7 @@ import { CompanionAdBanner } from '../../components/ads/CompanionAdBanner';
 import { SmartAdSlot } from '../../components/ads/SmartAdSlot';
 import { TVLiveChat } from '../../components/chat/TVLiveChat';
 import { SeoHead } from '../../components/common/SeoHead';
+import { ShareSheet } from '../../components/common/ShareSheet';
 import {
   Tv,
   Play,
@@ -41,6 +42,7 @@ export const TvPage: React.FC = () => {
   const { user, hasAppProfile } = useAuth();
   const { activeTvStation, playTv } = usePlayer();
   const [searchParams] = useSearchParams();
+  const { slug: routeSlug } = useParams<{ slug?: string }>();
 
   const [stations, setStations] = useState<Station[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -50,6 +52,7 @@ export const TvPage: React.FC = () => {
   
   // Modals
   const [activeStation, setActiveStation] = useState<Station | null>(null);
+  const [shareStation, setShareStation] = useState<any | null>(null);
   const [wizardTarget, setWizardTarget] = useState<string | null>(null);
   const [favoriteSlugs, setFavoriteSlugs] = useState<string[]>(() => {
     try {
@@ -59,9 +62,9 @@ export const TvPage: React.FC = () => {
     }
   });
 
-  // Open & play specific TV station if passed in search URL (e.g. /tv?station=kc2)
+  // Open & play specific TV station if passed in search URL (e.g. /tv?station=kc2 or /tv/kc2)
   useEffect(() => {
-    const targetSlug = searchParams.get('station');
+    const targetSlug = searchParams.get('station') || routeSlug;
     if (targetSlug && stations.length > 0) {
       const match = stations.find(
         (s) =>
@@ -74,7 +77,7 @@ export const TvPage: React.FC = () => {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     }
-  }, [searchParams, stations, playTv]);
+  }, [searchParams, routeSlug, stations, playTv]);
 
   useEffect(() => {
     async function load() {
@@ -107,8 +110,13 @@ export const TvPage: React.FC = () => {
     playTv(station);
     try {
       const slug = station.slug || String(station.id);
-      window.history.replaceState({}, '', `/tv?station=${encodeURIComponent(slug)}`);
+      window.history.replaceState({}, '', `/tv/${encodeURIComponent(slug)}`);
     } catch {}
+  };
+
+  const stationShareUrl = (station: any) => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://benix.space';
+    return `${origin}/tv/${encodeURIComponent(station.slug || String(station.id))}`;
   };
 
   const countryOptions = useMemo(() => {
@@ -172,7 +180,7 @@ export const TvPage: React.FC = () => {
         title={activeChannel?.name ? `${activeChannel.name} Live TV — BenixSpace` : "Live TV Broadcasts & Channels — BenixSpace"}
         description={activeChannel?.description || "Stream official live television channels in Rwanda and globally. Watch RTV, KC2, BTN, TV10, Isibo TV, France 24, and CBS News in high definition."}
         ogImage={activeChannel?.logo_url || stations[0]?.logo_url || undefined}
-        canonicalUrl={activeChannel?.slug ? `https://benix.space/tv?station=${encodeURIComponent(activeChannel.slug)}` : undefined}
+        canonicalUrl={activeChannel?.slug ? `https://benix.space/tv/${encodeURIComponent(activeChannel.slug)}` : undefined}
       />
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
@@ -220,6 +228,14 @@ export const TvPage: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => setShareStation(activeChannel)}
+                  className="px-3.5 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-300 font-bold text-xs flex items-center gap-1.5 transition-all"
+                  title="Share this TV channel"
+                >
+                  <Share2 className="w-4 h-4 text-blue-400" />
+                  <span>Share</span>
+                </button>
                 <button
                   onClick={() => navigate('/radio')}
                   className="px-3.5 py-2 rounded-xl bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/30 text-purple-300 font-bold text-xs flex items-center gap-1.5 transition-all"
@@ -382,6 +398,18 @@ export const TvPage: React.FC = () => {
                           <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`} />
                         </button>
 
+                        {/* Share Button */}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setShareStation(station);
+                          }}
+                          className="absolute top-10 right-2 w-7 h-7 rounded-full bg-black/60 backdrop-blur-md flex items-center justify-center text-slate-300 hover:text-blue-400 hover:bg-black/80 transition-all"
+                          title={`Share ${station.name}`}
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                        </button>
+
                         {/* Hover Overlay Play Button */}
                         <div className="absolute inset-0 bg-blue-900/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                           <div className="w-12 h-12 rounded-2xl bg-blue-600 text-white flex items-center justify-center shadow-xl shadow-blue-600/50 transform group-hover:scale-110 transition-transform">
@@ -469,6 +497,15 @@ export const TvPage: React.FC = () => {
         onSuccess={() => {
           setWizardTarget(null);
         }}
+      />
+
+      <ShareSheet
+        open={!!shareStation}
+        onClose={() => setShareStation(null)}
+        url={shareStation ? stationShareUrl(shareStation) : ''}
+        title={shareStation ? `${shareStation.name} — Live TV on BenixSpace` : 'Live TV on BenixSpace'}
+        text={shareStation?.description}
+        imageUrl={shareStation?.logo_url}
       />
     </div>
   );

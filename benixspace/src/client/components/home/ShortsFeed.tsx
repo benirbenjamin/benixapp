@@ -716,7 +716,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
                 key={item.id}
                 onClick={() => {
                   if (item.source === 'story') {
-                    navigate(`/?storyId=${encodeURIComponent(item.id)}`);
+                    navigate(`/story/${encodeURIComponent(item.id)}`);
                   } else if (item.isBoosted) {
                     navigate(`/videos/${item.id}`);
                   } else {
@@ -797,9 +797,19 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
                         if (data?.shareId) shareId = data.shareId;
                       } catch {}
                     }
-                    const shareUrl = buildReferralLink(`/videos/${item.id}`, shareId);
-                    try { await navigator.clipboard?.writeText(shareUrl); } catch {}
-                    showToast('Earn link copied! Share it — you earn when friends watch.', 'success');
+                    const sharePath = item.source === 'story' ? `/story/${item.id}` : `/videos/${item.id}`;
+                    const shareUrl = buildReferralLink(sharePath, shareId);
+                    const shareText = `${item.title} — ${shareUrl}`;
+                    if (navigator.share) {
+                      navigator.share({ title: item.title, text: shareText, url: shareUrl }).catch(() => {
+                        navigator.clipboard?.writeText(shareUrl);
+                        showToast('Earn link copied! Share it — you earn when friends watch.', 'success');
+                      });
+                    } else {
+                      try { await navigator.clipboard?.writeText(shareUrl); } catch {}
+                      window.open(`https://wa.me/?text=${encodeURIComponent(shareText)}`, '_blank', 'noopener,noreferrer');
+                      showToast('Link copied & WhatsApp opened — share the preview!', 'success');
+                    }
                   }}
                   className="absolute top-2 right-2 z-20 px-2 py-1 rounded-full bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold flex items-center gap-1 transition shadow-lg"
                   title="Share & Earn"
@@ -933,7 +943,7 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
                         <div className="w-full h-full relative overflow-hidden bg-black pointer-events-auto flex items-center justify-center">
                           <iframe
                             key={ytId}
-                            src={`https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&controls=0&mute=${isMuted ? 1 : 0}&loop=1&playlist=${ytId}&modestbranding=1&rel=0&playsinline=1&enablejsapi=1`}
+                            src={`https://www.youtube.com/embed/${ytId}?autoplay=1&controls=0&mute=${isMuted ? 1 : 0}&loop=1&playlist=${ytId}&modestbranding=1&rel=0&playsinline=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`}
                             title={item.title}
                             className="w-full h-full object-cover pointer-events-auto border-0"
                             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
@@ -1173,15 +1183,18 @@ export const ShortsFeed: React.FC<ShortsFeedProps> = ({
                             if (data?.shareId) shareId = data.shareId;
                           } catch {}
                         }
-                        const shareUrl = buildReferralLink(`/videos/${item.id}`, shareId);
+                        const sharePath = item.source === 'story' ? `/story/${item.id}` : `/videos/${item.id}`;
+                        const shareUrl = buildReferralLink(sharePath, shareId);
+                        const shareText = `${item.title} — ${shareUrl}`;
                         if (navigator.share) {
-                          navigator.share({ title: item.title, text: `${item.title} — ${shareUrl}` }).catch(() => {
+                          navigator.share({ title: item.title, text: shareText, url: shareUrl }).catch(() => {
                             navigator.clipboard?.writeText(shareUrl);
                             showToast('Earn link copied! Share it to earn when friends watch.', 'success');
                           });
                         } else {
-                          navigator.clipboard?.writeText(shareUrl);
-                          showToast('Video link copied! Share it to earn when friends watch.', 'success');
+                          try { await navigator.clipboard?.writeText(shareUrl); } catch {}
+                          window.open(`https://wa.me/?text=${encodeURIComponent(shareText)}`, '_blank', 'noopener,noreferrer');
+                          showToast('Link copied & WhatsApp opened!', 'success');
                         }
                       }}
                       className="flex flex-col items-center gap-0.5 focus:outline-none group"

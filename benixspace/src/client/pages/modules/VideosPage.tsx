@@ -54,6 +54,7 @@ interface VideoItem {
   title: string;
   creator: string;
   thumbnail: string;
+  thumbnailUrl?: string;
   duration: string;
   views: number;
   likes: number;
@@ -90,7 +91,10 @@ export function getSafeYouTubeEmbedUrl(
   if (!video) return '';
   const vidId = extractYouTubeId(video.id) || extractYouTubeId(video.embedUrl) || extractYouTubeId(video.videoUrl);
   if (vidId) {
-    return `https://www.youtube-nocookie.com/embed/${vidId}?autoplay=1&enablejsapi=1&playsinline=1&rel=0`;
+    const originParam = typeof window !== 'undefined' && window.location?.origin
+      ? `&origin=${encodeURIComponent(window.location.origin)}`
+      : '';
+    return `https://www.youtube.com/embed/${vidId}?autoplay=1&enablejsapi=1&playsinline=1&rel=0&modestbranding=1${originParam}`;
   }
   const urlCandidate = (video.embedUrl || video.videoUrl || '').trim();
   if (urlCandidate.includes('/embed/')) {
@@ -1332,14 +1336,17 @@ export const VideosPage: React.FC<{ initialTab?: 'videos' | 'shorts' }> = ({ ini
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                     allowFullScreen
                   />
-                  {/* Transparent Click/Hover Overlay on top of iframe (excluding bottom controls area) */}
-                  <div
-                    className="absolute inset-0 bottom-16 z-20 cursor-pointer"
-                    onClick={handlePlayerTap}
-                    onMouseMove={showControls}
-                    onTouchStart={showControls}
-                    title={isPlaying ? "Click to Pause" : "Click to Play"}
-                  />
+                  {/* Click/Hover Overlay: only used for non-iframe players. YouTube iframes stay fully clickable
+                      so viewers can tap the middle and complete YouTube's "Sign in to confirm you're not a bot" prompt. */}
+                  {!isYouTubeVideo(activeVideo) && (
+                    <div
+                      className="absolute inset-0 bottom-16 z-20 cursor-pointer"
+                      onClick={handlePlayerTap}
+                      onMouseMove={showControls}
+                      onTouchStart={showControls}
+                      title={isPlaying ? "Click to Pause" : "Click to Play"}
+                    />
+                  )}
                 </div>
 
                 {/* 20% Free Preview Remaining Banner (before unlock) */}

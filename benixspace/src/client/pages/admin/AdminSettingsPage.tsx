@@ -50,7 +50,7 @@ const getAdminSmmOrderStatusInfo = (status?: string): { label: string; className
 
 export const AdminSettingsPage: React.FC = () => {
   const [searchParams] = useSearchParams();
-  const [activeTab, setActiveTab] = useState<'branding' | 'contacts' | 'adsense' | 'smm' | 'drive' | 'pawapay' | 'flutterwave' | 'email' | 'modules' | 'database' | 'submissions' | 'platform'>('branding');
+  const [activeTab, setActiveTab] = useState<'branding' | 'contacts' | 'adsense' | 'smm' | 'drive' | 'pawapay' | 'flutterwave' | 'email' | 'modules' | 'database' | 'submissions' | 'platform' | 'notifications'>('branding');
 
   const { badges, markSeen, refresh: refreshBadges } = useAdminBadges();
 
@@ -1132,8 +1132,9 @@ export const AdminSettingsPage: React.FC = () => {
             Authorization: `Bearer ${token}`
           },
           body: JSON.stringify({
-            minWatchHours: Number(modules.creator_watch_hours_goal) || 300,
-            minSubscribers: Number(modules.creator_subscribers_goal) || 30
+            minPosts: Number(modules.creator_posts_goal) || 10,
+            minWatchMinutes: Number(modules.creator_watch_minutes_goal) || 300,
+            windowDays: Number(modules.monetization_window_days) || 30
           })
         }).catch(() => {});
 
@@ -2019,7 +2020,7 @@ export const AdminSettingsPage: React.FC = () => {
                       Creator Monetization Ad Rewards & Revenue Sharing (RWF)
                     </span>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      Rewards credited silently to creator wallets when monetized channels meet 300 watch hours & 30 subscribers.
+                      Rewards credited silently to creator wallets when creators post {modules.creator_posts_goal ?? 10} stories/videos and reach {modules.creator_watch_minutes_goal ?? 300} watch minutes on those posts within {modules.monetization_window_days ?? 30} days.
                       Rotation ratio: <strong>2 Google AdSense ads : 1 Submitted/Custom ad</strong>.
                     </p>
                   </div>

@@ -113,8 +113,12 @@ const generateThumbnailFromVideo = (file: File): Promise<string> => {
       video.onseeked = () => {
         try {
           const canvas = document.createElement('canvas');
-          canvas.width = video.videoWidth || 640;
-          canvas.height = video.videoHeight || 360;
+          const srcW = video.videoWidth || 640;
+          const srcH = video.videoHeight || 360;
+          const maxW = 640;
+          const scale = srcW > maxW ? maxW / srcW : 1;
+          canvas.width = Math.max(1, Math.round(srcW * scale));
+          canvas.height = Math.max(1, Math.round(srcH * scale));
           const ctx = canvas.getContext('2d');
           if (ctx) {
             ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
@@ -192,17 +196,19 @@ export const CreateMediaModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
     ? Math.floor((parseFloat(boostBudget) || 0) / BOOST_COST_PER_VIEW)
     : 0;
 
-  // Creator Monetization Criteria (defaults to 0 until loaded live from database)
+  // Creator Monetization Criteria (loaded live from database)
   const [monetization, setMonetization] = useState<{
-    requiredWatchHours: number;
-    currentWatchHours: number;
-    requiredSubscribers: number;
-    currentSubscribers: number;
+    requiredPosts: number;
+    currentMonthPosts: number;
+    requiredWatchMinutes: number;
+    currentMonthWatchMinutes: number;
+    monetizationWindowDays: number;
   }>({
-    requiredWatchHours: 300,
-    currentWatchHours: 0,
-    requiredSubscribers: 30,
-    currentSubscribers: 0
+    requiredPosts: 10,
+    currentMonthPosts: 0,
+    requiredWatchMinutes: 300,
+    currentMonthWatchMinutes: 0,
+    monetizationWindowDays: 30
   });
 
   useEffect(() => {
@@ -212,7 +218,7 @@ export const CreateMediaModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
       })
         .then((res) => res.json())
         .then((data) => {
-          if (data.requiredWatchHours) setMonetization(data);
+          if (data.requiredPosts !== undefined || data.requiredWatchMinutes !== undefined) setMonetization(data);
         })
         .catch(() => {});
     }
@@ -435,11 +441,18 @@ export const CreateMediaModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
     // Start background upload & close modal so user can browse freely
     startUpload(title, 'story', async (updateProgress) => {
       let finalMediaUrl = fallbackUrl;
+      let storyThumbnailDataUrl = '';
 
       // If local file selected, cut/compress video or optimize photo, then upload in resilient chunks
       if (fileToUpload) {
         let processedFile = fileToUpload;
         const isVidStory = fileToUpload.type.startsWith('video/') || /\.(mp4|webm|mov|ogg)$/i.test(fileToUpload.name);
+
+        if (isVidStory) {
+          try {
+            storyThumbnailDataUrl = await generateThumbnailFromVideo(processedFile);
+          } catch {}
+        }
 
         if (isVidStory && (storyTotalDuration > 60 || fileToUpload.size > 2 * 1024 * 1024)) {
           setIsCompressingStory(true);
@@ -484,7 +497,8 @@ export const CreateMediaModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
           mediaUrl: finalMediaUrl,
           caption: captionToUpload,
           mediaType: isVidStory ? 'video' : 'image',
-          duration: isVidStory ? (storyDuration || 15) : undefined
+          duration: isVidStory ? (storyDuration || 15) : undefined,
+          thumbnailUrl: storyThumbnailDataUrl || undefined
         })
       });
 
@@ -1230,7 +1244,7 @@ export const CreateMediaModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
                 )}
               </div>
 
-              {/* 300 Watchhours & 30 Subscribers Monetization Criteria Card */}
+              {/* Monthly Posts & Watch Minutes Monetization Criteria Card */}
               <div className="p-4 rounded-2xl bg-gradient-to-br from-[#162032] to-[#0E1524] border border-blue-500/30 space-y-2">
                 <div className="flex items-center justify-between text-xs font-bold text-slate-300">
                   <span className="flex items-center gap-1.5 text-blue-400">
@@ -1243,30 +1257,30 @@ export const CreateMediaModal: React.FC<Props> = ({ isOpen, onClose, onSuccess, 
                 </div>
                 <div className="grid grid-cols-2 gap-3 text-[11px] pt-1">
                   <div className="p-2.5 rounded-xl bg-[#0F1420] border border-slate-800">
-                    <span className="text-slate-400 block text-[10px]">Watch Hours</span>
-                    <strong className="text-white text-xs">{monetization.currentWatchHours}</strong>
-                    <span className="text-slate-400"> / {monetization.requiredWatchHours} hrs</span>
+                    <span className="text-slate-400 block text-[10px]">Stories / Videos Posted ({monetization.monetizationWindowDays || 30}d)</span>
+                    <strong className="text-white text-xs">{monetization.currentMonthPosts ?? 0}</strong>
+                    <span className="text-slate-400"> / {monetization.requiredPosts ?? 10} posts</span>
                     <div className="w-full h-1.5 bg-slate-800 rounded-full mt-1.5 overflow-hidden">
                       <div
                         className="h-full bg-blue-500 rounded-full"
-                        style={{ width: `${Math.min(100, (monetization.currentWatchHours / monetization.requiredWatchHours) * 100)}%` }}
+                        style={{ width: `${Math.min(100, ((monetization.currentMonthPosts ?? 0) / Math.max(1, monetization.requiredPosts ?? 10)) * 100)}%` }}
                       />
                     </div>
                   </div>
                   <div className="p-2.5 rounded-xl bg-[#0F1420] border border-slate-800">
-                    <span className="text-slate-400 block text-[10px]">Subscribers</span>
-                    <strong className="text-white text-xs">{monetization.currentSubscribers}</strong>
-                    <span className="text-slate-400"> / {monetization.requiredSubscribers} subs</span>
+                    <span className="text-slate-400 block text-[10px]">Watch Minutes on Your Posts</span>
+                    <strong className="text-white text-xs">{monetization.currentMonthWatchMinutes ?? 0}</strong>
+                    <span className="text-slate-400"> / {monetization.requiredWatchMinutes ?? 300} min</span>
                     <div className="w-full h-1.5 bg-slate-800 rounded-full mt-1.5 overflow-hidden">
                       <div
                         className="h-full bg-emerald-500 rounded-full"
-                        style={{ width: `${Math.min(100, (monetization.currentSubscribers / monetization.requiredSubscribers) * 100)}%` }}
+                        style={{ width: `${Math.min(100, ((monetization.currentMonthWatchMinutes ?? 0) / Math.max(1, monetization.requiredWatchMinutes ?? 300)) * 100)}%` }}
                       />
                     </div>
                   </div>
                 </div>
                 <p className="text-[10px] text-slate-400 pt-1">
-                  Once criteria are reached, broadcast ad revenue is generated and deposited automatically into your central wallet.
+                  Post at least {monetization.requiredPosts ?? 10} stories/videos and earn {monetization.requiredWatchMinutes ?? 300} watch minutes on those posts within {monetization.monetizationWindowDays || 30} days to unlock ad revenue paid automatically to your central wallet.
                 </p>
               </div>
 
