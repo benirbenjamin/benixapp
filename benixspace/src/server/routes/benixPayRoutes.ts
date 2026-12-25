@@ -61,6 +61,9 @@ function serializeBenixPayCredential(c: any, merchantId: string) {
     test_secret_key_masked: maskSecretKey(String(c.test_public_key || '').replace('_pub_', '_sec_')),
     live_public_key: c.live_public_key,
     live_secret_key_masked: maskSecretKey(String(c.live_public_key || '').replace('_pub_', '_sec_')),
+    webhook_url: c.webhook_url || null,
+    webhook_secret: c.webhook_secret || null,
+    fee_bearer: c.fee_bearer || null,
     is_default: c.id === `bpc_${merchantId}`,
     created_at: c.created_at,
     updated_at: c.updated_at,
@@ -91,6 +94,7 @@ async function authenticateBenixPaySecret(req: Request, res: Response, next: Nex
 
     (req as any).merchant = authResult.merchant;
     (req as any).payMode = authResult.mode;
+    (req as any).credentialId = authResult.merchant.credential_id || null;
     next();
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
@@ -135,7 +139,8 @@ benixPayRouter.post('/api/v1/benixpay/checkout', rateLimiter(60, 60000), authent
       customer_email,
       customer_phone,
       redirect_url,
-      metadata
+      metadata,
+      credentialId: (req as any).credentialId || undefined
     });
 
     const host = req.get('host') || 'benix.space';
@@ -1359,6 +1364,44 @@ benixPayRouter.post('/api/benixpay/merchant/credentials', authenticateToken, asy
 });
 
 /**
+ * PUT /api/benixpay/merchant/credentials/:id/settings
+ * Updates the webhook URL and fee bearer for a specific app credential.
+ */
+benixPayRouter.put('/api/benixpay/merchant/credentials/:id/settings', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const merchant = await BenixPayService.getMerchantByUserId(req.user!.id);
+    if (!merchant) {
+      return res.status(404).json({ success: false, error: 'Merchant not registered.' });
+    }
+
+    const { webhook_url, fee_bearer } = req.body || {};
+    if (webhook_url && !isSafeWebhookUrl(webhook_url)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid or unsafe webhook URL. Localhost and private IP addresses are prohibited.'
+      });
+    }
+    if (fee_bearer !== undefined && fee_bearer !== null && fee_bearer !== 'merchant' && fee_bearer !== 'customer') {
+      return res.status(400).json({ success: false, error: 'fee_bearer must be "merchant" or "customer".' });
+    }
+
+    const updated = await BenixPayService.updateCredentialSettings(merchant.id, String(req.params.id), {
+      webhook_url: webhook_url !== undefined ? webhook_url : undefined,
+      fee_bearer: fee_bearer !== undefined ? fee_bearer : undefined
+    });
+
+    return res.json({
+      success: true,
+      credential: serializeBenixPayCredential(updated, merchant.id),
+      message: 'App webhook settings saved successfully.'
+    });
+  } catch (err: any) {
+    const status = /not found/i.test(err.message) ? 404 : 500;
+    return res.status(status).json({ success: false, error: err.message });
+  }
+});
+
+/**
  * POST /api/benixpay/merchant/credentials/:id/rotate
  * Rotates the test or live key pair for a single named credential.
  */
@@ -1594,7 +1637,24 @@ benixPayRouter.post('/api/benixpay/merchant/test-webhook', authenticateToken, as
     const merchant = await BenixPayService.getMerchantByUserId(userId);
     if (!merchant) return res.status(404).json({ success: false, error: 'Merchant not found.' });
 
-    if (!merchant.webhook_url) {
+    const credentialId = String(req.body?.credential_id || '').trim();
+    let webhookTarget: any = merchant;
+    if (credentialId) {
+      const cred = await BenixPayService.getCredential(merchant.id, credentialId);
+      if (!cred) return res.status(404).json({ success: false, error: 'Credential not found.' });
+      webhookTarget = {
+        ...merchant,
+        webhook_url: cred.webhook_url || merchant.webhook_url,
+        webhook_secret: cred.webhook_secret || merchant.webhook_secret,
+        credential_id: cred.id
+      };
+    }
+
+    if (req.body?.webhook_url && isSafeWebhookUrl(req.body.webhook_url)) {
+      webhookTarget = { ...webhookTarget, webhook_url: req.body.webhook_url.trim() };
+    }
+
+    if (!webhookTarget.webhook_url) {
       return res.status(400).json({ success: false, error: 'Please configure a Webhook URL first.' });
     }
 
@@ -1602,11 +1662,12 @@ benixPayRouter.post('/api/benixpay/merchant/test-webhook', authenticateToken, as
       test: true,
       message: 'This is a test webhook event from Benix Pay',
       merchant_id: merchant.id,
+      credential_id: credentialId || null,
       timestamp: new Date().toISOString()
     };
 
     const startTime = Date.now();
-    const result = await BenixPayService.dispatchWebhook(merchant, 'test.ping', testPayload);
+    const result = await BenixPayService.dispatchWebhook(webhookTarget, 'test.ping', testPayload);
     const duration = Date.now() - startTime;
 
     return res.json({

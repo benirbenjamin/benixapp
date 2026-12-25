@@ -1007,9 +1007,13 @@ app.post('/api/auth/register-wizard', authRateLimiter, async (req, res) => {
       `tx_wb_${user.id}`
     );
 
-    // Apply Referral code if provided
+    // Apply Referral code if provided (non-fatal so registration never fails if referral schema is unavailable)
     if (referral_code) {
-      await ReferralService.applyReferralCode(user.id, referral_code);
+      try {
+        await ReferralService.applyReferralCode(user.id, referral_code);
+      } catch (refErr: any) {
+        console.warn('Referral apply warning:', refErr?.message || refErr);
+      }
     }
 
     // Notify Admin of new registration (fires for both verified and unverified signups so the admin badge updates)
@@ -4397,15 +4401,17 @@ app.get('/api/videos/stream/:fileId', (req, res) => {
  * Allows slow 2G/3G connections to play videos and music instantly in small stream chunks without stalling
  */
 const streamLocalChunkedMedia = (req: express.Request, res: express.Response) => {
-  const filename = req.params.filename || (req.params as any)[0];
-  if (!filename) return res.status(400).send('Filename required');
-  const safeName = path.basename(filename);
+  const rawParam = req.params.filename || req.params.splat || (req.params as any)[0];
+  const rawPath = Array.isArray(rawParam) ? rawParam.join('/') : String(rawParam || '');
+  if (!rawPath) return res.status(400).send('Filename required');
+  const cleanRel = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const safeName = path.basename(cleanRel);
 
   // Security: Strictly enforce allowed downloadable media extensions to prevent arbitrary file disclosure
   const ext = path.extname(safeName).toLowerCase();
   const allowedExtensions = [
     '.mp4', '.webm', '.ogg', '.mp3', '.wav', '.m4a', '.aac',
-    '.jpg', '.jpeg', '.png', '.gif', '.webp', '.pdf', '.zip'
+    '.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.pdf', '.zip'
   ];
   if (!allowedExtensions.includes(ext)) {
     return res.status(403).send('Forbidden: file type not permitted for download');
@@ -4419,7 +4425,7 @@ const streamLocalChunkedMedia = (req: express.Request, res: express.Response) =>
 
   let filePath = '';
   for (const dir of possibleDirs) {
-    const candidate = path.join(dir, safeName);
+    const candidate = path.join(dir, cleanRel);
     const resolvedCandidate = path.resolve(candidate);
     const resolvedDir = path.resolve(dir);
 
@@ -4452,7 +4458,8 @@ const streamLocalChunkedMedia = (req: express.Request, res: express.Response) =>
     '.jpeg': 'image/jpeg',
     '.png': 'image/png',
     '.gif': 'image/gif',
-    '.webp': 'image/webp'
+    '.webp': 'image/webp',
+    '.svg': 'image/svg+xml'
   };
   const contentType = mimeMap[ext] || 'application/octet-stream';
 
@@ -4499,9 +4506,9 @@ const streamLocalChunkedMedia = (req: express.Request, res: express.Response) =>
   }
 };
 
-app.get('/uploads/:filename', streamLocalChunkedMedia);
-app.get('/api/uploads/:filename', streamLocalChunkedMedia);
-app.get('/api/media/local/:filename', streamLocalChunkedMedia);
+app.get(['/uploads/:filename', '/uploads/*splat'], streamLocalChunkedMedia);
+app.get(['/api/uploads/:filename', '/api/uploads/*splat'], streamLocalChunkedMedia);
+app.get(['/api/media/local/:filename', '/api/media/local/*splat'], streamLocalChunkedMedia);
 
 // Article media persisted in PostgreSQL so uploaded images have a stable public
 // URL (needed for Google/social OG thumbnails on serverless deployments).
@@ -8734,16 +8741,7 @@ app.get('/api/admin/activities', authenticateToken, requireAdminRole, async (req
 
 app.get('/api/referrals/config', async (req, res) => {
   try {
-    const settingRes = await query(
-      `SELECT value FROM system_settings WHERE key = 'referral_reward_amount' 
-       UNION 
-       SELECT value::text FROM core_system_settings WHERE key = 'referral_reward_amount' 
-       LIMIT 1`
-    ).catch(() => ({ rowCount: 0, rows: [] }));
-
-    const rewardAmount = settingRes.rowCount > 0 && Number(settingRes.rows[0].value) > 0
-      ? Number(settingRes.rows[0].value)
-      : 50.00;
+    const rewardAmount = await ReferralService.getRewardAmount();
 
     return res.json({ success: true, rewardAmount, currency: 'RWF' });
   } catch (err: any) {
@@ -8754,16 +8752,7 @@ app.get('/api/referrals/config', async (req, res) => {
 app.get('/api/referrals', authenticateToken, async (req: AuthenticatedRequest, res) => {
   try {
     const stats = await ReferralService.getStats(req.user!.id);
-    const settingRes = await query(
-      `SELECT value FROM system_settings WHERE key = 'referral_reward_amount' 
-       UNION 
-       SELECT value::text FROM core_system_settings WHERE key = 'referral_reward_amount' 
-       LIMIT 1`
-    ).catch(() => ({ rowCount: 0, rows: [] }));
-
-    const rewardAmount = settingRes.rowCount > 0 && Number(settingRes.rows[0].value) > 0
-      ? Number(settingRes.rows[0].value)
-      : 50.00;
+    const rewardAmount = await ReferralService.getRewardAmount();
 
     return res.json({ ...stats, reward_amount: rewardAmount });
   } catch (err: any) {

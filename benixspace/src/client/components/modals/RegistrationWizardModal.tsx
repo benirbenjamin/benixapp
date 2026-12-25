@@ -60,7 +60,18 @@ export const RegistrationWizardModal: React.FC<Props> = ({ isOpen, onClose, onSu
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(true);
-  const [referralCode, setReferralCode] = useState('');
+  const [referralCode, setReferralCode] = useState(() => {
+    try {
+      const urlRef = new URLSearchParams(window.location.search).get('ref');
+      if (urlRef && urlRef.trim()) {
+        localStorage.setItem('benix_ref', urlRef.trim());
+        return urlRef.trim();
+      }
+      return localStorage.getItem('benix_ref') || '';
+    } catch {
+      return '';
+    }
+  });
 
   // Step 2: Selected Modules
   const [selectedModules, setSelectedModules] = useState<string[]>([

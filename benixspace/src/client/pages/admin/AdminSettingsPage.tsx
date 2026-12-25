@@ -12,6 +12,7 @@ import {
 } from '../../services/api';
 import { useAdminBadges } from '../../context/AdminBadgeContext';
 import { applyBrandingToDocument, getStoredBranding } from '../../utils/branding';
+import { uploadChunksToServer } from '../../utils/chunkedUpload';
 import {
   Settings, Save, Zap, CheckSquare, Search, CheckCircle2, AlertCircle, Building2, User, Mail, Phone,
   MapPin, ShieldCheck, Tv, Radio, Heart, Music, ShoppingBag, Dices, Calculator,
@@ -1009,26 +1010,40 @@ export const AdminSettingsPage: React.FC = () => {
     }
   }, []);
 
-  // Handle Logo & Image File Upload
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>, targetKey: 'logo_url' | 'favicon_url' | 'hero_banner_url') => {
+  const [uploadingAsset, setUploadingAsset] = useState<string | null>(null);
+
+  // Handle Logo & Image File Upload through configured platform storage (R2 / chunked storage)
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>, targetKey: 'logo_url' | 'favicon_url' | 'hero_banner_url') => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     if (file.size > 5 * 1024 * 1024) {
-      alert('Image file size must be less than 5MB.');
+      setError('Image file size must be less than 5MB.');
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const dataUri = event.target?.result as string;
-      const nextBranding = { ...branding, [targetKey]: dataUri };
+    setError('');
+    setSuccess('');
+    setUploadingAsset(targetKey);
+    try {
+      const url = await uploadChunksToServer(file, {
+        folder: 'branding',
+        fileName: file.name,
+        skipImageCompression: true
+      });
+      if (!url) throw new Error('Storage did not return a file URL.');
+      const nextBranding = { ...branding, [targetKey]: url };
       setBranding(nextBranding);
       if (targetKey === 'logo_url' || targetKey === 'favicon_url') {
         applyBrandingToDocument(nextBranding);
       }
-    };
-    reader.readAsDataURL(file);
+      setSuccess(`Image uploaded to storage. Click "Save Changes" to publish it platform-wide.`);
+    } catch (err: any) {
+      setError(err?.message || 'Image upload failed. Check storage settings and try again.');
+    } finally {
+      setUploadingAsset(null);
+      e.target.value = '';
+    }
   };
 
   const handleTestDriveConnection = () => {
@@ -1071,7 +1086,7 @@ export const AdminSettingsPage: React.FC = () => {
       // 2. Persist All-Apps and Unified Platform Settings to Neon Database via API
       const token = getAuthToken();
       if (token) {
-        await fetch('/api/admin/settings/all-apps', {
+        const allAppsRes = await fetch('/api/admin/settings/all-apps', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1086,7 +1101,11 @@ export const AdminSettingsPage: React.FC = () => {
             emailConfig,
             articles: articleSettings
           })
-        }).catch(() => {});
+        }).catch(() => null);
+        if (allAppsRes && !allAppsRes.ok) {
+          const errBody = await allAppsRes.json().catch(() => ({}));
+          throw new Error(errBody.error || `Failed to save platform settings (HTTP ${allAppsRes.status}).`);
+        }
 
         await fetch('/api/admin/settings/chat', {
           method: 'POST',
@@ -1309,8 +1328,8 @@ export const AdminSettingsPage: React.FC = () => {
                 </div>
 
                 <div className="lg:col-span-8 flex flex-col sm:flex-row items-center gap-3">
-                  <label className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs cursor-pointer flex items-center justify-center gap-2 shadow-md transition-all">
-                    <Upload className="w-4 h-4" /> Upload New Logo
+                  <label className={`w-full sm:w-auto px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs cursor-pointer flex items-center justify-center gap-2 shadow-md transition-all ${uploadingAsset === 'logo_url' ? 'opacity-60 pointer-events-none' : ''}`}>
+                    {uploadingAsset === 'logo_url' ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />} {uploadingAsset === 'logo_url' ? 'Uploading...' : 'Upload New Logo'}
                     <input
                       type="file"
                       accept="image/*"

@@ -132290,9 +132290,78 @@ var SmmService = class {
 // src/server/services/referralService.ts
 import crypto11 from "crypto";
 var ReferralService = class {
-  /**
-   * Generates or fetches unique referral code for a user
-   */
+  static schemaReady = false;
+  static async ensureSchema() {
+    if (this.schemaReady) return;
+    await query("ALTER TABLE core_users ADD COLUMN IF NOT EXISTS referred_by_id VARCHAR(255)").catch(() => {
+    });
+    await query("ALTER TABLE core_users ADD COLUMN IF NOT EXISTS referral_code VARCHAR(100)").catch(() => {
+    });
+    await query(`
+      CREATE TABLE IF NOT EXISTS core_referrals (
+        id VARCHAR(255) PRIMARY KEY,
+        referrer_id VARCHAR(255) NOT NULL,
+        referred_id VARCHAR(255) NOT NULL,
+        qualifying_action VARCHAR(255),
+        reward_amount NUMERIC(15,2) DEFAULT 0,
+        status VARCHAR(50) DEFAULT 'pending',
+        credited_at TIMESTAMP WITH TIME ZONE,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      )
+    `).catch(() => {
+    });
+    await query("ALTER TABLE core_referrals ADD COLUMN IF NOT EXISTS qualifying_action VARCHAR(255)").catch(() => {
+    });
+    await query("ALTER TABLE core_referrals ADD COLUMN IF NOT EXISTS reward_amount NUMERIC(15,2) DEFAULT 0").catch(() => {
+    });
+    await query("ALTER TABLE core_referrals ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'pending'").catch(() => {
+    });
+    await query("ALTER TABLE core_referrals ADD COLUMN IF NOT EXISTS credited_at TIMESTAMP WITH TIME ZONE").catch(() => {
+    });
+    await query("ALTER TABLE core_referrals ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP").catch(() => {
+    });
+    this.schemaReady = true;
+  }
+  static async getRewardAmount() {
+    await this.ensureSchema();
+    const keys = ["referral_reward_amount", "referral_reward", "referral_bonus_amount", "referral_commission_amount", "referral_commission"];
+    const pick = (rows) => {
+      for (const key of keys) {
+        const row = rows.find((r) => r.key === key);
+        const n = Number(row?.value);
+        if (Number.isFinite(n) && n > 0) return n;
+      }
+      return 0;
+    };
+    try {
+      const q = `SELECT key, value FROM %TABLE% WHERE key IN (${keys.map((k) => `'${k}'`).join(",")})`;
+      const sysRows = (await query(q.replace("%TABLE%", "system_settings")).catch(() => ({ rows: [] }))).rows || [];
+      const coreRows = (await query(q.replace("%TABLE%", "core_system_settings")).catch(() => ({ rows: [] }))).rows || [];
+      const direct = pick(sysRows) || pick(coreRows);
+      if (direct > 0) return direct;
+    } catch {
+    }
+    try {
+      const pa = await query("SELECT value FROM core_system_settings WHERE key = 'platform_all_apps' LIMIT 1");
+      if (pa.rowCount && pa.rows[0]?.value) {
+        const parsed = typeof pa.rows[0].value === "string" ? JSON.parse(pa.rows[0].value) : pa.rows[0].value;
+        const candidates = [
+          parsed?.referral_reward_amount,
+          parsed?.referral_reward,
+          parsed?.referral?.reward_amount,
+          parsed?.referral?.reward,
+          parsed?.system?.referral_reward_amount,
+          parsed?.system?.referral_reward
+        ];
+        for (const cand of candidates) {
+          const n = Number(cand);
+          if (Number.isFinite(n) && n > 0) return n;
+        }
+      }
+    } catch {
+    }
+    return 50;
+  }
   static async getReferralCode(userId) {
     const res = await query("SELECT referral_code FROM core_users WHERE id = $1", [userId]);
     if (res.rowCount > 0 && res.rows[0].referral_code) {
@@ -132302,17 +132371,30 @@ var ReferralService = class {
     await query("UPDATE core_users SET referral_code = $1 WHERE id = $2", [code, userId]);
     return code;
   }
-  /**
-   * Applies referral attribution during registration
-   */
   static async applyReferralCode(newUserId, referralCode) {
     if (!referralCode) return false;
-    const refRes = await query("SELECT id FROM core_users WHERE referral_code = $1", [referralCode.trim()]);
+    await this.ensureSchema();
+    const cleanCode = String(referralCode).trim();
+    if (!cleanCode) return false;
+    const refRes = await query(
+      `SELECT id FROM core_users
+       WHERE UPPER(TRIM(COALESCE(referral_code, ''))) = UPPER($1) OR id = $1
+       LIMIT 1`,
+      [cleanCode]
+    );
     if (refRes.rowCount === 0) return false;
     const referrerId = refRes.rows[0].id;
     if (referrerId === newUserId) return false;
-    await query("UPDATE core_users SET referred_by_id = $1 WHERE id = $2", [referrerId, newUserId]);
-    const rewardAmount = 50;
+    const existing = await query("SELECT id FROM core_referrals WHERE referred_id = $1 LIMIT 1", [newUserId]);
+    if (existing.rowCount && existing.rowCount > 0) return false;
+    const linked = await query("SELECT referred_by_id FROM core_users WHERE id = $1", [newUserId]).catch(() => ({ rowCount: 0, rows: [] }));
+    if (linked.rows?.[0]?.referred_by_id) return false;
+    await query("UPDATE core_users SET referred_by_id = $1 WHERE id = $2", [referrerId, newUserId]).catch((e) => {
+      console.warn("Referral attribution link warning:", e?.message);
+    });
+    const rewardAmount = await this.getRewardAmount();
+    const refRecordId = "ref-" + crypto11.randomUUID();
+    let credited = false;
     try {
       await WalletService.credit(
         referrerId,
@@ -132320,58 +132402,135 @@ var ReferralService = class {
         "referral",
         "referral_reward",
         `Referral Reward: New user registered with your code`,
-        `tx_ref_reg_${newUserId}`
+        `tx_ref_reg_${newUserId}`,
+        { referralId: refRecordId, referredUserId: newUserId, action: "registration", rateSource: "db" }
       );
-    } catch (e5) {
-      console.warn("Referral credit error:", e5);
+      credited = true;
+    } catch (e) {
+      console.warn("Referral credit error:", e?.message || e);
     }
-    const refRecordId = "ref-" + crypto11.randomUUID();
     await query(
       `INSERT INTO core_referrals (id, referrer_id, referred_id, qualifying_action, reward_amount, status, credited_at)
-       VALUES ($1, $2, $3, 'registration', $4, 'approved', CURRENT_TIMESTAMP)`,
-      [refRecordId, referrerId, newUserId, rewardAmount]
-    );
+       VALUES ($1, $2, $3, 'registration', $4, $5, $6)`,
+      [refRecordId, referrerId, newUserId, rewardAmount, credited ? "approved" : "pending", credited ? /* @__PURE__ */ new Date() : null]
+    ).catch((e) => console.warn("Referral record insert warning:", e?.message));
     return true;
   }
-  /**
-   * Credits referral reward upon verified qualifying event (first deposit, purchase, or bet)
-   */
+  static async reconcileReferralRewards(referrerId) {
+    await this.ensureSchema();
+    try {
+      const linkedParams = [];
+      let linkedWhere = `u.referred_by_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM core_referrals r WHERE r.referred_id = u.id)`;
+      if (referrerId) {
+        linkedParams.push(referrerId);
+        linkedWhere += ` AND u.referred_by_id = $${linkedParams.length}`;
+      }
+      const linked = await query(
+        `SELECT u.id, u.referred_by_id FROM core_users u WHERE ${linkedWhere} LIMIT 500`,
+        linkedParams
+      ).catch(() => ({ rows: [] }));
+      if (linked.rows.length) {
+        const rewardAmount = await this.getRewardAmount();
+        for (const u of linked.rows) {
+          await query(
+            `INSERT INTO core_referrals (id, referrer_id, referred_id, qualifying_action, reward_amount, status)
+             VALUES ($1, $2, $3, 'registration', $4, 'pending')`,
+            ["ref-" + crypto11.randomUUID(), u.referred_by_id, u.id, rewardAmount]
+          ).catch(() => {
+          });
+        }
+      }
+    } catch {
+    }
+    const params = [];
+    let where = `WHERE COALESCE(status, 'pending') IN ('approved', 'pending')
+      AND COALESCE(qualifying_action, 'registration') IN ('registration', 'first_deposit')`;
+    if (referrerId) {
+      params.push(referrerId);
+      where += ` AND referrer_id = $${params.length}`;
+    }
+    const rowsRes = await query(`SELECT * FROM core_referrals ${where} ORDER BY created_at ASC LIMIT 500`, params).catch(() => ({ rows: [] }));
+    if (!rowsRes.rows.length) return 0;
+    const configured = await this.getRewardAmount();
+    let creditedCount = 0;
+    for (const r of rowsRes.rows) {
+      const refKey = r.qualifying_action === "first_deposit" ? `tx_ref_rew_${r.id}` : `tx_ref_reg_${r.referred_id}`;
+      try {
+        const txRes = await query("SELECT id FROM core_wallet_transactions WHERE reference = $1 LIMIT 1", [refKey]).catch(() => ({ rowCount: 0, rows: [] }));
+        if (txRes.rowCount && txRes.rowCount > 0) {
+          if (r.status !== "approved") {
+            await query("UPDATE core_referrals SET status = 'approved', credited_at = COALESCE(credited_at, CURRENT_TIMESTAMP) WHERE id = $1", [r.id]).catch(() => {
+            });
+          }
+          continue;
+        }
+        const amount = configured > 0 ? configured : Number(r.reward_amount) || 50;
+        await WalletService.credit(
+          r.referrer_id,
+          amount,
+          "referral",
+          "referral_reward",
+          r.qualifying_action === "first_deposit" ? "Referral Reward: New user completed first_deposit in wallet" : "Referral Reward: New user registered with your code",
+          refKey,
+          { referralId: r.id, referredUserId: r.referred_id, action: r.qualifying_action || "registration", reconciled: true }
+        );
+        await query("UPDATE core_referrals SET status = 'approved', reward_amount = $1, credited_at = CURRENT_TIMESTAMP WHERE id = $2", [amount, r.id]).catch(() => {
+        });
+        creditedCount++;
+      } catch (e) {
+        console.warn("Referral reconcile credit warning:", e?.message || e);
+      }
+    }
+    return creditedCount;
+  }
   static async triggerQualifyingEvent(userId, action, module) {
+    await this.ensureSchema();
     const pendingRef = await query(
-      `SELECT * FROM core_referrals 
-       WHERE referred_id = $1 AND status = 'pending' 
+      `SELECT * FROM core_referrals
+       WHERE referred_id = $1 AND status = 'pending'
        ORDER BY created_at ASC LIMIT 1`,
       [userId]
     );
-    if (pendingRef.rowCount === 0) return false;
+    if (pendingRef.rowCount === 0) {
+      await this.reconcileReferralRewards().catch(() => 0);
+      return false;
+    }
     const ref = pendingRef.rows[0];
-    const rewardAmount = Number(ref.reward_amount) || 50;
-    await WalletService.credit(
-      ref.referrer_id,
-      rewardAmount,
-      "referral",
-      "commission",
-      `Referral Reward: New user completed ${action} in ${module}`,
-      `tx_ref_rew_${ref.id}`
-    );
+    const configured = await this.getRewardAmount();
+    const rewardAmount = configured > 0 ? configured : Number(ref.reward_amount) || 50;
+    const txRef = `tx_ref_rew_${ref.id}`;
+    try {
+      await WalletService.credit(
+        ref.referrer_id,
+        rewardAmount,
+        "referral",
+        "commission",
+        `Referral Reward: New user completed ${action} in ${module}`,
+        txRef,
+        { referralId: ref.id, referredUserId: userId, action, module }
+      );
+    } catch (e) {
+      console.warn("Referral qualifying credit warning:", e?.message || e);
+      return false;
+    }
     await query(
-      `UPDATE core_referrals 
-       SET status = 'approved', qualifying_action = $1, credited_at = CURRENT_TIMESTAMP 
-       WHERE id = $2`,
-      [action, ref.id]
+      `UPDATE core_referrals
+       SET status = 'approved', qualifying_action = $1, reward_amount = $2, credited_at = CURRENT_TIMESTAMP
+       WHERE id = $3`,
+      [action, rewardAmount, ref.id]
     );
     return true;
   }
-  /**
-   * Get referral performance statistics for a user
-   */
   static async getStats(userId) {
+    await this.ensureSchema();
+    await this.reconcileReferralRewards(userId).catch(() => 0);
     const code = await this.getReferralCode(userId);
     const referrals = await query(
-      `SELECT r.*, u.name as referred_name, u.email as referred_email 
-       FROM core_referrals r 
-       JOIN core_users u ON r.referred_id = u.id 
-       WHERE r.referrer_id = $1 
+      `SELECT r.*, u.name as referred_name, u.email as referred_email
+       FROM core_referrals r
+       JOIN core_users u ON r.referred_id = u.id
+       WHERE r.referrer_id = $1
        ORDER BY r.created_at DESC`,
       [userId]
     );
@@ -132387,15 +132546,12 @@ var ReferralService = class {
       history: referrals.rows
     };
   }
-  /**
-   * Credits Affiliate Commission to Referrer when a purchase or unlock happens via shareable link
-   * Earned money ALWAYS goes to real wallet balance (never to bonus wallet).
-   */
   static async recordAffiliateSale(referrerCodeOrId, itemId, itemTitle, saleAmount, commissionRate = 0.1, module = "marketplace", buyerUserId) {
     if (!referrerCodeOrId) return null;
+    await this.ensureSchema();
     const cleanRef = String(referrerCodeOrId).trim();
     const refUser = await query(
-      "SELECT id, name, email FROM core_users WHERE referral_code = $1 OR id = $1 LIMIT 1",
+      "SELECT id, name, email FROM core_users WHERE UPPER(TRIM(COALESCE(referral_code, ''))) = UPPER($1) OR id = $1 LIMIT 1",
       [cleanRef]
     );
     if (refUser.rowCount === 0) return null;
@@ -132412,23 +132568,13 @@ var ReferralService = class {
     );
     const refRecordId = "ref-sale-" + crypto11.randomUUID();
     await query(
-      `INSERT INTO core_referrals 
+      `INSERT INTO core_referrals
        (id, referrer_id, referred_id, qualifying_action, reward_amount, status, credited_at)
        VALUES ($1, $2, $3, $4, $5, 'approved', CURRENT_TIMESTAMP)`,
-      [
-        refRecordId,
-        referrer.id,
-        buyerUserId || referrer.id,
-        `sale_${module}_${itemId}`,
-        commissionAmount
-      ]
+      [refRecordId, referrer.id, buyerUserId || referrer.id, `sale_${module}_${itemId}`, commissionAmount]
     ).catch(() => {
     });
-    return {
-      success: true,
-      commissionAmount,
-      referrerId: referrer.id
-    };
+    return { success: true, commissionAmount, referrerId: referrer.id };
   }
 };
 
@@ -147200,6 +147346,14 @@ var BenixPayService = class {
           last_used_at TIMESTAMP WITH TIME ZONE
         )
       `).catch((e) => console.warn("[BenixPay init credentials]", e.message));
+      await query(`ALTER TABLE benixpay_credentials ADD COLUMN IF NOT EXISTS webhook_url TEXT`).catch(() => {
+      });
+      await query(`ALTER TABLE benixpay_credentials ADD COLUMN IF NOT EXISTS webhook_secret VARCHAR(255)`).catch(() => {
+      });
+      await query(`ALTER TABLE benixpay_credentials ADD COLUMN IF NOT EXISTS fee_bearer VARCHAR(20)`).catch(() => {
+      });
+      await query(`ALTER TABLE benixpay_transactions ADD COLUMN IF NOT EXISTS credential_id VARCHAR(255)`).catch(() => {
+      });
       await query(`
         INSERT INTO benixpay_credentials (
           id, merchant_id, app_name,
@@ -147216,7 +147370,19 @@ var BenixPayService = class {
         ON CONFLICT DO NOTHING
       `).catch(() => {
       });
+      await query(`
+        UPDATE benixpay_credentials c
+        SET webhook_url = CASE WHEN c.id = 'bpc_' || m.id THEN COALESCE(c.webhook_url, m.webhook_url) ELSE c.webhook_url END,
+            webhook_secret = COALESCE(c.webhook_secret, CASE WHEN c.id = 'bpc_' || m.id THEN m.webhook_secret END, 'bp_whsec_' || md5(random()::text || clock_timestamp()::text || c.id)),
+            fee_bearer = COALESCE(c.fee_bearer, CASE WHEN c.id = 'bpc_' || m.id THEN m.fee_bearer END)
+        FROM benixpay_merchants m
+        WHERE c.merchant_id = m.id
+          AND (c.webhook_secret IS NULL OR (c.id = 'bpc_' || m.id AND (c.webhook_url IS NULL OR c.fee_bearer IS NULL)))
+      `).catch(() => {
+      });
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_merchants_user ON benixpay_merchants(user_id)`).catch(() => {
+      });
+      await query(`CREATE INDEX IF NOT EXISTS idx_bp_txn_credential ON benixpay_transactions(credential_id)`).catch(() => {
       });
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_credentials_merchant ON benixpay_credentials(merchant_id)`).catch(() => {
       });
@@ -147292,8 +147458,9 @@ var BenixPayService = class {
       `INSERT INTO benixpay_credentials (
         id, merchant_id, app_name,
         test_public_key, test_secret_key_hash,
-        live_public_key, live_secret_key_hash
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        live_public_key, live_secret_key_hash,
+        webhook_secret, fee_bearer
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
       ON CONFLICT DO NOTHING`,
       [
         `bpc_${merchantId}`,
@@ -147302,7 +147469,9 @@ var BenixPayService = class {
         creds.testPublicKey,
         hashSecretKey(creds.testSecretKey),
         creds.livePublicKey,
-        hashSecretKey(creds.liveSecretKey)
+        hashSecretKey(creds.liveSecretKey),
+        creds.webhookSecret,
+        feeBearer === "customer" ? "customer" : "merchant"
       ]
     ).catch(() => {
     });
@@ -147322,8 +147491,8 @@ var BenixPayService = class {
         id, merchant_id, app_name,
         test_public_key, test_secret_key_hash,
         live_public_key, live_secret_key_hash,
-        created_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, NOW()))
+        webhook_url, webhook_secret, fee_bearer, created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11, NOW()))
       ON CONFLICT DO NOTHING`,
       [
         `bpc_${merchant.id}`,
@@ -147333,6 +147502,9 @@ var BenixPayService = class {
         merchant.test_secret_key_hash,
         merchant.live_public_key,
         merchant.live_secret_key_hash,
+        merchant.webhook_url || null,
+        merchant.webhook_secret || `bp_whsec_${crypto19.randomBytes(20).toString("hex")}`,
+        merchant.fee_bearer || "merchant",
         merchant.created_at
       ]
     ).catch(() => {
@@ -147365,8 +147537,9 @@ var BenixPayService = class {
       `INSERT INTO benixpay_credentials (
         id, merchant_id, app_name,
         test_public_key, test_secret_key_hash,
-        live_public_key, live_secret_key_hash
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        live_public_key, live_secret_key_hash,
+        webhook_secret
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
       RETURNING *`,
       [
         id,
@@ -147375,7 +147548,8 @@ var BenixPayService = class {
         creds.testPublicKey,
         hashSecretKey(creds.testSecretKey),
         creds.livePublicKey,
-        hashSecretKey(creds.liveSecretKey)
+        hashSecretKey(creds.liveSecretKey),
+        creds.webhookSecret
       ]
     );
     return {
@@ -147384,7 +147558,8 @@ var BenixPayService = class {
         testPublicKey: creds.testPublicKey,
         testSecretKey: creds.testSecretKey,
         livePublicKey: creds.livePublicKey,
-        liveSecretKey: creds.liveSecretKey
+        liveSecretKey: creds.liveSecretKey,
+        webhookSecret: creds.webhookSecret
       }
     };
   }
@@ -147432,6 +147607,55 @@ var BenixPayService = class {
       [credentialId, merchantId]
     );
     if (res.rowCount === 0) throw new Error("Credential not found.");
+  }
+  static async getCredential(merchantId, credentialId) {
+    await this.ensureTables();
+    const res = await query(
+      "SELECT * FROM benixpay_credentials WHERE id = $1 AND merchant_id = $2 LIMIT 1",
+      [credentialId, merchantId]
+    );
+    return res.rowCount ? res.rows[0] : null;
+  }
+  static async updateCredentialSettings(merchantId, credentialId, input) {
+    await this.ensureTables();
+    const cred = await this.getCredential(merchantId, credentialId);
+    if (!cred) throw new Error("Credential not found.");
+    const webhookUrl = input.webhook_url !== void 0 ? String(input.webhook_url || "").trim() || null : cred.webhook_url;
+    const feeBearer = input.fee_bearer !== void 0 && input.fee_bearer !== null ? input.fee_bearer === "customer" ? "customer" : "merchant" : cred.fee_bearer;
+    const updated = await query(
+      `UPDATE benixpay_credentials
+       SET webhook_url = $1, fee_bearer = $2, updated_at = NOW()
+       WHERE id = $3 AND merchant_id = $4
+       RETURNING *`,
+      [webhookUrl, feeBearer, credentialId, merchantId]
+    );
+    if (credentialId === `bpc_${merchantId}`) {
+      await query(
+        `UPDATE benixpay_merchants
+         SET webhook_url = $1, fee_bearer = COALESCE($2, fee_bearer), updated_at = NOW()
+         WHERE id = $3`,
+        [webhookUrl, feeBearer, merchantId]
+      ).catch(() => {
+      });
+    }
+    return updated.rows[0];
+  }
+  static async resolveWebhookTarget(merchant, txn) {
+    const credentialId = txn?.credential_id || null;
+    if (!credentialId) return merchant;
+    try {
+      const cred = await this.getCredential(merchant.id, credentialId);
+      if (!cred) return merchant;
+      return {
+        ...merchant,
+        webhook_url: cred.webhook_url || merchant.webhook_url,
+        webhook_secret: cred.webhook_secret || merchant.webhook_secret,
+        fee_bearer: cred.fee_bearer || merchant.fee_bearer,
+        credential_id: cred.id
+      };
+    } catch {
+      return merchant;
+    }
   }
   /**
    * Retrieves merchant by User ID with masked secret keys
@@ -147525,6 +147749,11 @@ var BenixPayService = class {
   static async createCheckoutTransaction(params) {
     await this.ensureTables();
     const { merchant, mode, amount, currency = "RWF", order_reference, customer_email, customer_phone, redirect_url, metadata } = params;
+    const credentialId = params.credentialId || merchant.credential_id || null;
+    let credential = null;
+    if (credentialId) {
+      credential = await this.getCredential(merchant.id, credentialId);
+    }
     if (!amount || amount <= 0) {
       throw new Error("Transaction amount must be greater than 0.");
     }
@@ -147546,7 +147775,8 @@ var BenixPayService = class {
     }
     const feeSettings = await getBenixPayFeeSettings();
     const feePercent = feeSettings.platform_percent;
-    const feeBearer = merchant.fee_bearer === "customer" ? "customer" : "merchant";
+    const effectiveFeeBearer = credential?.fee_bearer || merchant.fee_bearer;
+    const feeBearer = effectiveFeeBearer === "customer" ? "customer" : "merchant";
     const { customerPays, feeAmount, gatewayFeeAmount, netAmount } = calculateBenixPayFee(
       amount,
       feePercent,
@@ -147556,15 +147786,16 @@ var BenixPayService = class {
     const txnId = `bp_txn_${Date.now()}_${crypto19.randomBytes(4).toString("hex")}`;
     const inserted = await query(
       `INSERT INTO benixpay_transactions (
-        id, merchant_id, mode, order_reference,
+        id, merchant_id, credential_id, mode, order_reference,
         amount, fee_amount, net_amount, customer_charged_amount, gateway_fee_amount, fee_bearer,
         currency, customer_email, customer_phone,
         status, redirect_url, metadata
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'pending', $14, $15)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'pending', $15, $16)
       RETURNING *`,
       [
         txnId,
         merchant.id,
+        credentialId,
         mode,
         order_reference.trim(),
         amount,
@@ -147656,8 +147887,9 @@ var BenixPayService = class {
       merchant,
       transaction: settledTxnWithSettlement
     });
-    if (merchant.webhook_url && isSafeWebhookUrl(merchant.webhook_url)) {
-      this.dispatchWebhook(merchant, "payment.successful", settledTxnWithSettlement).catch((err) => {
+    const webhookTarget = await this.resolveWebhookTarget(merchant, settledTxnWithSettlement);
+    if (webhookTarget.webhook_url && isSafeWebhookUrl(webhookTarget.webhook_url)) {
+      this.dispatchWebhook(webhookTarget, "payment.successful", settledTxnWithSettlement).catch((err) => {
         console.warn("[BenixPay Webhook Dispatch Error]", err.message);
       });
     }
@@ -147686,8 +147918,9 @@ var BenixPayService = class {
       status,
       reason
     });
-    if (merchant.webhook_url && isSafeWebhookUrl(merchant.webhook_url)) {
-      this.dispatchWebhook(merchant, `payment.${status}`, txn).catch(() => {
+    const webhookTarget = await this.resolveWebhookTarget(merchant, txn);
+    if (webhookTarget.webhook_url && isSafeWebhookUrl(webhookTarget.webhook_url)) {
+      this.dispatchWebhook(webhookTarget, `payment.${status}`, txn).catch(() => {
       });
     }
     return txn;
@@ -148024,6 +148257,9 @@ function serializeBenixPayCredential(c5, merchantId) {
     test_secret_key_masked: maskSecretKey(String(c5.test_public_key || "").replace("_pub_", "_sec_")),
     live_public_key: c5.live_public_key,
     live_secret_key_masked: maskSecretKey(String(c5.live_public_key || "").replace("_pub_", "_sec_")),
+    webhook_url: c5.webhook_url || null,
+    webhook_secret: c5.webhook_secret || null,
+    fee_bearer: c5.fee_bearer || null,
     is_default: c5.id === `bpc_${merchantId}`,
     created_at: c5.created_at,
     updated_at: c5.updated_at,
@@ -148049,6 +148285,7 @@ async function authenticateBenixPaySecret(req, res, next) {
     }
     req.merchant = authResult.merchant;
     req.payMode = authResult.mode;
+    req.credentialId = authResult.merchant.credential_id || null;
     next();
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
@@ -148082,7 +148319,8 @@ benixPayRouter.post("/api/v1/benixpay/checkout", rateLimiter(60, 6e4), authentic
       customer_email,
       customer_phone,
       redirect_url,
-      metadata
+      metadata,
+      credentialId: req.credentialId || void 0
     });
     const host = req.get("host") || "benix.space";
     const protocol = req.protocol === "https" || req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
@@ -149064,6 +149302,36 @@ benixPayRouter.post("/api/benixpay/merchant/credentials", authenticateToken, asy
     return res.status(500).json({ success: false, error: err.message });
   }
 });
+benixPayRouter.put("/api/benixpay/merchant/credentials/:id/settings", authenticateToken, async (req, res) => {
+  try {
+    const merchant = await BenixPayService.getMerchantByUserId(req.user.id);
+    if (!merchant) {
+      return res.status(404).json({ success: false, error: "Merchant not registered." });
+    }
+    const { webhook_url, fee_bearer } = req.body || {};
+    if (webhook_url && !isSafeWebhookUrl(webhook_url)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid or unsafe webhook URL. Localhost and private IP addresses are prohibited."
+      });
+    }
+    if (fee_bearer !== void 0 && fee_bearer !== null && fee_bearer !== "merchant" && fee_bearer !== "customer") {
+      return res.status(400).json({ success: false, error: 'fee_bearer must be "merchant" or "customer".' });
+    }
+    const updated = await BenixPayService.updateCredentialSettings(merchant.id, String(req.params.id), {
+      webhook_url: webhook_url !== void 0 ? webhook_url : void 0,
+      fee_bearer: fee_bearer !== void 0 ? fee_bearer : void 0
+    });
+    return res.json({
+      success: true,
+      credential: serializeBenixPayCredential(updated, merchant.id),
+      message: "App webhook settings saved successfully."
+    });
+  } catch (err) {
+    const status = /not found/i.test(err.message) ? 404 : 500;
+    return res.status(status).json({ success: false, error: err.message });
+  }
+});
 benixPayRouter.post("/api/benixpay/merchant/credentials/:id/rotate", authenticateToken, async (req, res) => {
   try {
     const merchant = await BenixPayService.getMerchantByUserId(req.user.id);
@@ -149250,17 +149518,33 @@ benixPayRouter.post("/api/benixpay/merchant/test-webhook", authenticateToken, as
     const userId = req.user.id;
     const merchant = await BenixPayService.getMerchantByUserId(userId);
     if (!merchant) return res.status(404).json({ success: false, error: "Merchant not found." });
-    if (!merchant.webhook_url) {
+    const credentialId = String(req.body?.credential_id || "").trim();
+    let webhookTarget = merchant;
+    if (credentialId) {
+      const cred = await BenixPayService.getCredential(merchant.id, credentialId);
+      if (!cred) return res.status(404).json({ success: false, error: "Credential not found." });
+      webhookTarget = {
+        ...merchant,
+        webhook_url: cred.webhook_url || merchant.webhook_url,
+        webhook_secret: cred.webhook_secret || merchant.webhook_secret,
+        credential_id: cred.id
+      };
+    }
+    if (req.body?.webhook_url && isSafeWebhookUrl(req.body.webhook_url)) {
+      webhookTarget = { ...webhookTarget, webhook_url: req.body.webhook_url.trim() };
+    }
+    if (!webhookTarget.webhook_url) {
       return res.status(400).json({ success: false, error: "Please configure a Webhook URL first." });
     }
     const testPayload = {
       test: true,
       message: "This is a test webhook event from Benix Pay",
       merchant_id: merchant.id,
+      credential_id: credentialId || null,
       timestamp: (/* @__PURE__ */ new Date()).toISOString()
     };
     const startTime = Date.now();
-    const result = await BenixPayService.dispatchWebhook(merchant, "test.ping", testPayload);
+    const result = await BenixPayService.dispatchWebhook(webhookTarget, "test.ping", testPayload);
     const duration = Date.now() - startTime;
     return res.json({
       success: result.success,
@@ -151020,7 +151304,11 @@ app.post("/api/auth/register-wizard", authRateLimiter, async (req, res) => {
       `tx_wb_${user.id}`
     );
     if (referral_code) {
-      await ReferralService.applyReferralCode(user.id, referral_code);
+      try {
+        await ReferralService.applyReferralCode(user.id, referral_code);
+      } catch (refErr) {
+        console.warn("Referral apply warning:", refErr?.message || refErr);
+      }
     }
     createNotification({
       recipientRole: "admin",
@@ -153915,9 +154203,11 @@ app.get("/api/videos/stream/:fileId", (req, res) => {
   });
 });
 var streamLocalChunkedMedia = (req, res) => {
-  const filename = req.params.filename || req.params[0];
-  if (!filename) return res.status(400).send("Filename required");
-  const safeName = path4.basename(filename);
+  const rawParam = req.params.filename || req.params.splat || req.params[0];
+  const rawPath = Array.isArray(rawParam) ? rawParam.join("/") : String(rawParam || "");
+  if (!rawPath) return res.status(400).send("Filename required");
+  const cleanRel = rawPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  const safeName = path4.basename(cleanRel);
   const ext = path4.extname(safeName).toLowerCase();
   const allowedExtensions = [
     ".mp4",
@@ -153932,6 +154222,7 @@ var streamLocalChunkedMedia = (req, res) => {
     ".png",
     ".gif",
     ".webp",
+    ".svg",
     ".pdf",
     ".zip"
   ];
@@ -153945,7 +154236,7 @@ var streamLocalChunkedMedia = (req, res) => {
   ];
   let filePath = "";
   for (const dir of possibleDirs) {
-    const candidate = path4.join(dir, safeName);
+    const candidate = path4.join(dir, cleanRel);
     const resolvedCandidate = path4.resolve(candidate);
     const resolvedDir = path4.resolve(dir);
     if (resolvedCandidate.startsWith(resolvedDir + path4.sep) && fs6.existsSync(resolvedCandidate)) {
@@ -153972,7 +154263,8 @@ var streamLocalChunkedMedia = (req, res) => {
     ".jpeg": "image/jpeg",
     ".png": "image/png",
     ".gif": "image/gif",
-    ".webp": "image/webp"
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml"
   };
   const contentType = mimeMap[ext] || "application/octet-stream";
   if (range2) {
@@ -154015,9 +154307,9 @@ var streamLocalChunkedMedia = (req, res) => {
     }
   }
 };
-app.get("/uploads/:filename", streamLocalChunkedMedia);
-app.get("/api/uploads/:filename", streamLocalChunkedMedia);
-app.get("/api/media/local/:filename", streamLocalChunkedMedia);
+app.get(["/uploads/:filename", "/uploads/*splat"], streamLocalChunkedMedia);
+app.get(["/api/uploads/:filename", "/api/uploads/*splat"], streamLocalChunkedMedia);
+app.get(["/api/media/local/:filename", "/api/media/local/*splat"], streamLocalChunkedMedia);
 var articleMediaTablePromise = null;
 async function ensureArticleMediaTable() {
   if (!articleMediaTablePromise) {
@@ -157633,13 +157925,7 @@ app.get("/api/admin/activities", authenticateToken, requireAdminRole, async (req
 });
 app.get("/api/referrals/config", async (req, res) => {
   try {
-    const settingRes = await query(
-      `SELECT value FROM system_settings WHERE key = 'referral_reward_amount' 
-       UNION 
-       SELECT value::text FROM core_system_settings WHERE key = 'referral_reward_amount' 
-       LIMIT 1`
-    ).catch(() => ({ rowCount: 0, rows: [] }));
-    const rewardAmount = settingRes.rowCount > 0 && Number(settingRes.rows[0].value) > 0 ? Number(settingRes.rows[0].value) : 50;
+    const rewardAmount = await ReferralService.getRewardAmount();
     return res.json({ success: true, rewardAmount, currency: "RWF" });
   } catch (err) {
     return res.json({ success: true, rewardAmount: 50, currency: "RWF" });
@@ -157648,13 +157934,7 @@ app.get("/api/referrals/config", async (req, res) => {
 app.get("/api/referrals", authenticateToken, async (req, res) => {
   try {
     const stats = await ReferralService.getStats(req.user.id);
-    const settingRes = await query(
-      `SELECT value FROM system_settings WHERE key = 'referral_reward_amount' 
-       UNION 
-       SELECT value::text FROM core_system_settings WHERE key = 'referral_reward_amount' 
-       LIMIT 1`
-    ).catch(() => ({ rowCount: 0, rows: [] }));
-    const rewardAmount = settingRes.rowCount > 0 && Number(settingRes.rows[0].value) > 0 ? Number(settingRes.rows[0].value) : 50;
+    const rewardAmount = await ReferralService.getRewardAmount();
     return res.json({ ...stats, reward_amount: rewardAmount });
   } catch (err) {
     return res.status(500).json({ error: err.message });

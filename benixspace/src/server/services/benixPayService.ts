@@ -257,11 +257,19 @@ export class BenixPayService {
           test_secret_key_hash VARCHAR(255) NOT NULL,
           live_public_key VARCHAR(255) UNIQUE NOT NULL,
           live_secret_key_hash VARCHAR(255) NOT NULL,
+          webhook_url TEXT,
+          webhook_secret VARCHAR(255),
+          fee_bearer VARCHAR(20),
           created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
           updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
           last_used_at TIMESTAMP WITH TIME ZONE
         )
       `).catch((e) => console.warn('[BenixPay init credentials]', e.message));
+
+      await query(`ALTER TABLE benixpay_credentials ADD COLUMN IF NOT EXISTS webhook_url TEXT`).catch(() => {});
+      await query(`ALTER TABLE benixpay_credentials ADD COLUMN IF NOT EXISTS webhook_secret VARCHAR(255)`).catch(() => {});
+      await query(`ALTER TABLE benixpay_credentials ADD COLUMN IF NOT EXISTS fee_bearer VARCHAR(20)`).catch(() => {});
+      await query(`ALTER TABLE benixpay_transactions ADD COLUMN IF NOT EXISTS credential_id VARCHAR(255)`).catch(() => {});
 
       // Backfill a default credential for merchants created before named credentials existed.
       await query(`
@@ -280,7 +288,20 @@ export class BenixPayService {
         ON CONFLICT DO NOTHING
       `).catch(() => {});
 
+      // Ensure every credential has a webhook secret; default credentials inherit
+      // the merchant-level webhook URL/secret and fee bearer for compatibility.
+      await query(`
+        UPDATE benixpay_credentials c
+        SET webhook_url = CASE WHEN c.id = 'bpc_' || m.id THEN COALESCE(c.webhook_url, m.webhook_url) ELSE c.webhook_url END,
+            webhook_secret = COALESCE(c.webhook_secret, CASE WHEN c.id = 'bpc_' || m.id THEN m.webhook_secret END, 'bp_whsec_' || md5(random()::text || clock_timestamp()::text || c.id)),
+            fee_bearer = COALESCE(c.fee_bearer, CASE WHEN c.id = 'bpc_' || m.id THEN m.fee_bearer END)
+        FROM benixpay_merchants m
+        WHERE c.merchant_id = m.id
+          AND (c.webhook_secret IS NULL OR (c.id = 'bpc_' || m.id AND (c.webhook_url IS NULL OR c.fee_bearer IS NULL)))
+      `).catch(() => {});
+
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_merchants_user ON benixpay_merchants(user_id)`).catch(() => {});
+      await query(`CREATE INDEX IF NOT EXISTS idx_bp_txn_credential ON benixpay_transactions(credential_id)`).catch(() => {});
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_merchants_test_pub ON benixpay_merchants(test_public_key)`).catch(() => {});
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_merchants_live_pub ON benixpay_merchants(live_public_key)`).catch(() => {});
       await query(`CREATE INDEX IF NOT EXISTS idx_bp_credentials_merchant ON benixpay_credentials(merchant_id)`).catch(() => {});
@@ -367,8 +388,9 @@ export class BenixPayService {
       `INSERT INTO benixpay_credentials (
         id, merchant_id, app_name,
         test_public_key, test_secret_key_hash,
-        live_public_key, live_secret_key_hash
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        live_public_key, live_secret_key_hash,
+        webhook_secret, fee_bearer
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
       ON CONFLICT DO NOTHING`,
       [
         `bpc_${merchantId}`,
@@ -377,7 +399,9 @@ export class BenixPayService {
         creds.testPublicKey,
         hashSecretKey(creds.testSecretKey),
         creds.livePublicKey,
-        hashSecretKey(creds.liveSecretKey)
+        hashSecretKey(creds.liveSecretKey),
+        creds.webhookSecret,
+        feeBearer === 'customer' ? 'customer' : 'merchant'
       ]
     ).catch(() => {});
 
@@ -397,8 +421,8 @@ export class BenixPayService {
         id, merchant_id, app_name,
         test_public_key, test_secret_key_hash,
         live_public_key, live_secret_key_hash,
-        created_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, NOW()))
+        webhook_url, webhook_secret, fee_bearer, created_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11, NOW()))
       ON CONFLICT DO NOTHING`,
       [
         `bpc_${merchant.id}`,
@@ -408,6 +432,9 @@ export class BenixPayService {
         merchant.test_secret_key_hash,
         merchant.live_public_key,
         merchant.live_secret_key_hash,
+        merchant.webhook_url || null,
+        merchant.webhook_secret || `bp_whsec_${crypto.randomBytes(20).toString('hex')}`,
+        merchant.fee_bearer || 'merchant',
         merchant.created_at
       ]
     ).catch(() => {});
@@ -438,6 +465,7 @@ export class BenixPayService {
       testSecretKey: string;
       livePublicKey: string;
       liveSecretKey: string;
+      webhookSecret: string;
     };
   }> {
     await this.ensureTables();
@@ -450,8 +478,9 @@ export class BenixPayService {
       `INSERT INTO benixpay_credentials (
         id, merchant_id, app_name,
         test_public_key, test_secret_key_hash,
-        live_public_key, live_secret_key_hash
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        live_public_key, live_secret_key_hash,
+        webhook_secret
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
       RETURNING *`,
       [
         id,
@@ -460,7 +489,8 @@ export class BenixPayService {
         creds.testPublicKey,
         hashSecretKey(creds.testSecretKey),
         creds.livePublicKey,
-        hashSecretKey(creds.liveSecretKey)
+        hashSecretKey(creds.liveSecretKey),
+        creds.webhookSecret
       ]
     );
 
@@ -470,7 +500,8 @@ export class BenixPayService {
         testPublicKey: creds.testPublicKey,
         testSecretKey: creds.testSecretKey,
         livePublicKey: creds.livePublicKey,
-        liveSecretKey: creds.liveSecretKey
+        liveSecretKey: creds.liveSecretKey,
+        webhookSecret: creds.webhookSecret
       }
     };
   }
@@ -527,6 +558,76 @@ export class BenixPayService {
       [credentialId, merchantId]
     );
     if (res.rowCount === 0) throw new Error('Credential not found.');
+  }
+
+  static async getCredential(merchantId: string, credentialId: string): Promise<any | null> {
+    await this.ensureTables();
+    const res = await query(
+      'SELECT * FROM benixpay_credentials WHERE id = $1 AND merchant_id = $2 LIMIT 1',
+      [credentialId, merchantId]
+    );
+    return res.rowCount ? res.rows[0] : null;
+  }
+
+  /**
+   * Updates webhook URL and fee bearer for a specific named credential.
+   */
+  static async updateCredentialSettings(
+    merchantId: string,
+    credentialId: string,
+    input: { webhook_url?: string | null; fee_bearer?: 'merchant' | 'customer' | null }
+  ): Promise<any> {
+    await this.ensureTables();
+    const cred = await this.getCredential(merchantId, credentialId);
+    if (!cred) throw new Error('Credential not found.');
+
+    const webhookUrl = input.webhook_url !== undefined
+      ? (String(input.webhook_url || '').trim() || null)
+      : cred.webhook_url;
+    const feeBearer = input.fee_bearer !== undefined && input.fee_bearer !== null
+      ? (input.fee_bearer === 'customer' ? 'customer' : 'merchant')
+      : cred.fee_bearer;
+
+    const updated = await query(
+      `UPDATE benixpay_credentials
+       SET webhook_url = $1, fee_bearer = $2, updated_at = NOW()
+       WHERE id = $3 AND merchant_id = $4
+       RETURNING *`,
+      [webhookUrl, feeBearer, credentialId, merchantId]
+    );
+
+    // Keep legacy merchant settings in sync for the default credential.
+    if (credentialId === `bpc_${merchantId}`) {
+      await query(
+        `UPDATE benixpay_merchants
+         SET webhook_url = $1, fee_bearer = COALESCE($2, fee_bearer), updated_at = NOW()
+         WHERE id = $3`,
+        [webhookUrl, feeBearer, merchantId]
+      ).catch(() => {});
+    }
+
+    return updated.rows[0];
+  }
+
+  /**
+   * Resolves the webhook target (URL + signing secret) for a transaction's app credential.
+   */
+  static async resolveWebhookTarget(merchant: any, txn: any): Promise<any> {
+    const credentialId = txn?.credential_id || null;
+    if (!credentialId) return merchant;
+    try {
+      const cred = await this.getCredential(merchant.id, credentialId);
+      if (!cred) return merchant;
+      return {
+        ...merchant,
+        webhook_url: cred.webhook_url || merchant.webhook_url,
+        webhook_secret: cred.webhook_secret || merchant.webhook_secret,
+        fee_bearer: cred.fee_bearer || merchant.fee_bearer,
+        credential_id: cred.id
+      };
+    } catch {
+      return merchant;
+    }
   }
 
   /**
@@ -646,9 +747,15 @@ export class BenixPayService {
     customer_phone?: string;
     redirect_url?: string;
     metadata?: any;
+    credentialId?: string;
   }): Promise<any> {
     await this.ensureTables();
     const { merchant, mode, amount, currency = 'RWF', order_reference, customer_email, customer_phone, redirect_url, metadata } = params;
+    const credentialId = params.credentialId || merchant.credential_id || null;
+    let credential: any = null;
+    if (credentialId) {
+      credential = await this.getCredential(merchant.id, credentialId);
+    }
 
     if (!amount || amount <= 0) {
       throw new Error('Transaction amount must be greater than 0.');
@@ -675,7 +782,8 @@ export class BenixPayService {
 
     const feeSettings = await getBenixPayFeeSettings();
     const feePercent = feeSettings.platform_percent;
-    const feeBearer = merchant.fee_bearer === 'customer' ? 'customer' : 'merchant';
+    const effectiveFeeBearer = credential?.fee_bearer || merchant.fee_bearer;
+    const feeBearer = effectiveFeeBearer === 'customer' ? 'customer' : 'merchant';
     // Gateway fees are unknown until the customer picks a gateway in live mode.
     // This is the initial platform-fee estimate; the final quote is recomputed
     // at /pay time with the selected gateway's fee.
@@ -690,15 +798,16 @@ export class BenixPayService {
 
     const inserted = await query(
       `INSERT INTO benixpay_transactions (
-        id, merchant_id, mode, order_reference,
+        id, merchant_id, credential_id, mode, order_reference,
         amount, fee_amount, net_amount, customer_charged_amount, gateway_fee_amount, fee_bearer,
         currency, customer_email, customer_phone,
         status, redirect_url, metadata
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'pending', $14, $15)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'pending', $15, $16)
       RETURNING *`,
       [
         txnId,
         merchant.id,
+        credentialId,
         mode,
         order_reference.trim(),
         amount,
@@ -813,9 +922,10 @@ export class BenixPayService {
       transaction: settledTxnWithSettlement
     });
 
-    // 6. Fire Outbound Signed Webhook to Merchant
-    if (merchant.webhook_url && isSafeWebhookUrl(merchant.webhook_url)) {
-      this.dispatchWebhook(merchant, 'payment.successful', settledTxnWithSettlement).catch((err) => {
+    // 6. Fire Outbound Signed Webhook to the app credential that created the sale
+    const webhookTarget = await this.resolveWebhookTarget(merchant, settledTxnWithSettlement);
+    if (webhookTarget.webhook_url && isSafeWebhookUrl(webhookTarget.webhook_url)) {
+      this.dispatchWebhook(webhookTarget, 'payment.successful', settledTxnWithSettlement).catch((err) => {
         console.warn('[BenixPay Webhook Dispatch Error]', err.message);
       });
     }
@@ -855,8 +965,9 @@ export class BenixPayService {
       reason
     });
 
-    if (merchant.webhook_url && isSafeWebhookUrl(merchant.webhook_url)) {
-      this.dispatchWebhook(merchant, `payment.${status}`, txn).catch(() => {});
+    const webhookTarget = await this.resolveWebhookTarget(merchant, txn);
+    if (webhookTarget.webhook_url && isSafeWebhookUrl(webhookTarget.webhook_url)) {
+      this.dispatchWebhook(webhookTarget, `payment.${status}`, txn).catch(() => {});
     }
 
     return txn;

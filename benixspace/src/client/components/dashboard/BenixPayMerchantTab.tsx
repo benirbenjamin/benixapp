@@ -34,6 +34,9 @@ interface BenixPayCredential {
   test_secret_key_masked: string;
   live_public_key: string;
   live_secret_key_masked: string;
+  webhook_url?: string | null;
+  webhook_secret?: string | null;
+  fee_bearer?: 'merchant' | 'customer' | null;
   is_default?: boolean;
   created_at?: string;
   updated_at?: string;
@@ -153,14 +156,17 @@ export const BenixPayMerchantTab: React.FC = () => {
     }
   };
 
-  const loadCredentials = async () => {
+  const loadCredentials = async (preferredId?: string) => {
     try {
       const res = await fetch('/api/benixpay/merchant/credentials', { headers: getAuthHeader() });
       if (res.ok) {
         const data = await res.json();
         const list: BenixPayCredential[] = Array.isArray(data.credentials) ? data.credentials : [];
         setCredentials(list);
-        setSelectedCredentialId((prev) => (prev && list.some((c) => c.id === prev) ? prev : list[0]?.id || ''));
+        setSelectedCredentialId((prev) => {
+          const candidate = preferredId || prev;
+          return candidate && list.some((c) => c.id === candidate) ? candidate : list[0]?.id || '';
+        });
       }
     } catch (err: any) {
       console.warn('Could not load API credentials:', err?.message);
@@ -191,6 +197,19 @@ export const BenixPayMerchantTab: React.FC = () => {
     if (merchant && credentials.length === 0) loadCredentials();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [merchant?.id]);
+
+  // Load the selected app's webhook settings when switching credentials.
+  useEffect(() => {
+    const sel = credentials.find((c) => c.id === selectedCredentialId) || credentials[0];
+    if (sel) {
+      setWebhookUrl(sel.webhook_url || '');
+      setFeeBearer(sel.fee_bearer || merchant?.fee_bearer || 'merchant');
+    } else if (merchant) {
+      setWebhookUrl(merchant.webhook_url || '');
+      setFeeBearer(merchant.fee_bearer || 'merchant');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCredentialId, credentials]);
 
   // Handle Onboarding / Registration
   const handleRegister = async (e: React.FormEvent) => {
@@ -296,12 +315,12 @@ export const BenixPayMerchantTab: React.FC = () => {
         { label: 'Test Public Key', value: plain.testPublicKey || '' },
         { label: 'Test Secret Key', value: plain.testSecretKey || '' },
         { label: 'Live Public Key', value: plain.livePublicKey || '' },
-        { label: 'Live Secret Key', value: plain.liveSecretKey || '' }
+        { label: 'Live Secret Key', value: plain.liveSecretKey || '' },
+        { label: 'Webhook Signing Secret', value: plain.webhookSecret || '' }
       ].filter((k) => k.value);
       setRevealedKey({ title: `${appName} API Credentials`, keys });
       setNewAppName('');
-      if (data.credential?.id) setSelectedCredentialId(data.credential.id);
-      await loadCredentials();
+      await loadCredentials(data.credential?.id);
       setStatusMsg({ type: 'success', text: `Created API credentials for ${appName}.` });
     } catch (err: any) {
       setStatusMsg({ type: 'error', text: err.message });
@@ -328,24 +347,34 @@ export const BenixPayMerchantTab: React.FC = () => {
     }
   };
 
-  // Update Settings (Webhook URL & Fee Bearer)
+  // Update Settings (Webhook URL & Fee Bearer) for the selected app credential
   const handleSaveSettings = async () => {
     try {
       setStatusMsg(null);
-      const res = await fetch('/api/benixpay/merchant/settings', {
+      const selected = credentials.find((c) => c.id === selectedCredentialId) || credentials[0];
+      const url = selected
+        ? `/api/benixpay/merchant/credentials/${selected.id}/settings`
+        : '/api/benixpay/merchant/settings';
+      const payload: any = {
+        webhook_url: webhookUrl.trim() || null,
+        fee_bearer: feeBearer
+      };
+      const res = await fetch(url, {
         method: 'PUT',
         headers: getAuthHeader(),
-        body: JSON.stringify({
-          webhook_url: webhookUrl.trim() || null,
-          fee_bearer: feeBearer
-        })
+        body: JSON.stringify(payload)
       });
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to save settings');
 
-      setMerchant(data.merchant);
-      setStatusMsg({ type: 'success', text: 'Merchant webhook and fee configuration saved!' });
+      if (selected) {
+        await loadCredentials(selected.id);
+        setStatusMsg({ type: 'success', text: `Webhook settings saved for ${selected.app_name}.` });
+      } else {
+        setMerchant(data.merchant);
+        setStatusMsg({ type: 'success', text: 'Merchant webhook and fee configuration saved!' });
+      }
     } catch (err: any) {
       setStatusMsg({ type: 'error', text: err.message });
     }
@@ -361,10 +390,11 @@ export const BenixPayMerchantTab: React.FC = () => {
     try {
       setTestingWebhook(true);
       setTestWebhookResult(null);
+      const selected = credentials.find((c) => c.id === selectedCredentialId) || credentials[0];
       const res = await fetch('/api/benixpay/merchant/test-webhook', {
         method: 'POST',
         headers: getAuthHeader(),
-        body: JSON.stringify({ webhook_url: webhookUrl })
+        body: JSON.stringify({ webhook_url: webhookUrl, credential_id: selected?.id || undefined })
       });
 
       const data = await res.json();
@@ -792,6 +822,45 @@ export const BenixPayMerchantTab: React.FC = () => {
                 </button>
               )}
             </div>
+            {credentials.length > 0 && (
+              <div className="space-y-1 pt-1">
+                {credentials.map((c) => {
+                  const isSelected = c.id === selectedCredentialId;
+                  return (
+                    <div
+                      key={c.id}
+                      className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border text-[11px] transition ${
+                        isSelected
+                          ? 'bg-blue-600/15 border-blue-500/40 text-blue-200'
+                          : 'bg-slate-900/60 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCredentialId(c.id)}
+                        className="flex-1 flex items-center gap-2 text-left min-w-0"
+                      >
+                        <Key className="w-3 h-3 shrink-0" />
+                        <span className="font-bold truncate">{c.app_name}</span>
+                        {c.is_default && (
+                          <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 shrink-0">Default</span>
+                        )}
+                      </button>
+                      {!c.is_default && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCredential(c)}
+                          className="text-slate-500 hover:text-rose-300 shrink-0"
+                          title="Revoke credential"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Public Key */}
@@ -858,7 +927,7 @@ export const BenixPayMerchantTab: React.FC = () => {
                 className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 transition"
               >
                 {creatingCredential ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                <span>Create</span>
+                <span>Create API</span>
               </button>
             </div>
             <p className="text-[10px] text-slate-500">
@@ -873,11 +942,11 @@ export const BenixPayMerchantTab: React.FC = () => {
               <input
                 type="text"
                 readOnly
-                value={merchant.webhook_secret || 'None'}
+                value={selectedCredential?.webhook_secret || merchant.webhook_secret || 'None'}
                 className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-purple-300 text-xs font-mono select-all focus:outline-none"
               />
               <button
-                onClick={() => copyToClipboard(merchant.webhook_secret || '', 'wh_sec')}
+                onClick={() => copyToClipboard(selectedCredential?.webhook_secret || merchant.webhook_secret || '', 'wh_sec')}
                 className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
                 title="Copy Webhook Secret"
               >
@@ -894,6 +963,11 @@ export const BenixPayMerchantTab: React.FC = () => {
               <div className="flex items-center gap-2">
                 <Webhook className="w-4 h-4 text-purple-400" />
                 <h3 className="text-sm font-bold text-white">Webhook Configuration</h3>
+                {selectedCredential && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-purple-500/10 border border-purple-500/20 text-purple-300 truncate max-w-[140px]">
+                    {selectedCredential.app_name}
+                  </span>
+                )}
               </div>
               <span className="text-[10px] text-emerald-400 font-bold px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20">
                 HMAC-SHA256 Protected
