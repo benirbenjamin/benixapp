@@ -227,8 +227,8 @@ export const AboutPage: React.FC = () => {
                   {
                     icon: Users,
                     title: 'Creator Eligibility',
-                    value: `${Number(monetization.creator_watch_hours_goal).toLocaleString()} hrs / ${Number(monetization.creator_subscribers_goal).toLocaleString()} subs`,
-                    desc: 'Watch hours and subscribers required for creator monetization.'
+                    value: `${Number(monetization.creator_posts_goal ?? 10).toLocaleString()} posts + ${Number(monetization.creator_watch_minutes_goal ?? 300).toLocaleString()} watch min`,
+                    desc: `Post stories/videos within ${Number(monetization.monetization_window_days ?? 30)} days and earn watch minutes on those posts to unlock creator monetization.`
                   },
                   {
                     icon: Wallet,

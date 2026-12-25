@@ -35,8 +35,9 @@ export const AdminMonetizationPanel: React.FC<AdminMonetizationPanelProps> = ({ 
 
   // Monetization Global Policy Settings
   const [thresholds, setThresholds] = useState({
-    minWatchHours: 1000,
-    minSubscribers: 1000,
+    minPosts: 10,
+    minWatchMinutes: 300,
+    windowDays: 30,
     creatorSharePercent: 70,
     minPayoutRwf: 5000,
     defaultCpmRwf: 1200,
@@ -73,6 +74,8 @@ export const AdminMonetizationPanel: React.FC<AdminMonetizationPanelProps> = ({ 
             ...u,
             channel_name: u.channel_name || `${u.name}'s Studio`,
             watch_hours: Number(u.watch_hours) || 0,
+            monthly_posts: Number(u.monthly_posts ?? u.monthPosts ?? 0) || 0,
+            monthly_watch_minutes: Number(u.monthly_watch_minutes ?? u.monthWatchMinutes ?? 0) || 0,
             subscribers_count: Number(u.subscribers_count) || 0,
             total_earnings: Number(u.total_earnings || u.wallet_balance) || 0,
             monetization_status: u.is_monetized ? 'active' : 'not_monetized'
@@ -281,29 +284,41 @@ export const AdminMonetizationPanel: React.FC<AdminMonetizationPanelProps> = ({ 
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           <div className="p-3.5 bg-slate-950/60 rounded-xl border border-slate-800 space-y-1">
-            <label className="text-[11px] font-semibold text-slate-400 block">Min Watch Hours Required</label>
+            <label className="text-[11px] font-semibold text-slate-400 block">Min Monthly Posts Required</label>
             <input
               type="number"
-              min="0"
-              value={thresholds.minWatchHours}
-              onChange={(e) => setThresholds({ ...thresholds, minWatchHours: Number(e.target.value) })}
+              min="1"
+              value={thresholds.minPosts}
+              onChange={(e) => setThresholds({ ...thresholds, minPosts: Number(e.target.value) })}
               className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white font-mono text-sm"
             />
-            <span className="text-[10px] text-slate-500">Standard: 1,000 continuous hours</span>
+            <span className="text-[10px] text-slate-500">Stories + videos within {thresholds.windowDays || 30} days</span>
           </div>
 
           <div className="p-3.5 bg-slate-950/60 rounded-xl border border-slate-800 space-y-1">
-            <label className="text-[11px] font-semibold text-slate-400 block">Min Subscribers Required</label>
+            <label className="text-[11px] font-semibold text-slate-400 block">Min Watch Minutes Required</label>
             <input
               type="number"
-              min="0"
-              value={thresholds.minSubscribers}
-              onChange={(e) => setThresholds({ ...thresholds, minSubscribers: Number(e.target.value) })}
+              min="1"
+              value={thresholds.minWatchMinutes}
+              onChange={(e) => setThresholds({ ...thresholds, minWatchMinutes: Number(e.target.value) })}
               className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white font-mono text-sm"
             />
-            <span className="text-[10px] text-slate-500">Standard: 1,000 subscribers</span>
+            <span className="text-[10px] text-slate-500">Watch time on those monthly posts</span>
+          </div>
+
+          <div className="p-3.5 bg-slate-950/60 rounded-xl border border-slate-800 space-y-1">
+            <label className="text-[11px] font-semibold text-slate-400 block">Requirement Window (Days)</label>
+            <input
+              type="number"
+              min="1"
+              value={thresholds.windowDays}
+              onChange={(e) => setThresholds({ ...thresholds, windowDays: Number(e.target.value) })}
+              className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white font-mono text-sm"
+            />
+            <span className="text-[10px] text-slate-500">Default: 30 days</span>
           </div>
 
           <div className="p-3.5 bg-slate-950/60 rounded-xl border border-slate-800 space-y-1">
@@ -430,21 +445,19 @@ export const AdminMonetizationPanel: React.FC<AdminMonetizationPanelProps> = ({ 
             {/* 4 Detail Metric Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="p-4 rounded-2xl bg-[#0F141F] border border-slate-800/80 space-y-1">
-                <span className="text-[11px] font-bold text-slate-400 uppercase">Real Watch Hours</span>
+                <span className="text-[11px] font-bold text-slate-400 uppercase">Monthly Watch Minutes</span>
                 <p className="text-2xl font-black text-white">
-                  {typeof viewingCreatorDetails.watch_hours === 'number' && viewingCreatorDetails.watch_hours > 0 && viewingCreatorDetails.watch_hours < 0.1
-                    ? viewingCreatorDetails.watch_hours.toFixed(3)
-                    : Number(viewingCreatorDetails.watch_hours || 0).toLocaleString()} <span className="text-xs text-slate-400 font-normal">hrs</span>
+                  {Number(viewingCreatorDetails.monthly_watch_minutes ?? viewingCreatorDetails.monthWatchMinutes ?? 0).toLocaleString()} <span className="text-xs text-slate-400 font-normal">min</span>
                 </p>
-                <p className="text-[11px] text-slate-500">Target: {thresholds.minWatchHours} hrs</p>
+                <p className="text-[11px] text-slate-500">Target: {thresholds.minWatchMinutes} min</p>
               </div>
 
               <div className="p-4 rounded-2xl bg-[#0F141F] border border-slate-800/80 space-y-1">
-                <span className="text-[11px] font-bold text-slate-400 uppercase">Subscribers Count</span>
+                <span className="text-[11px] font-bold text-slate-400 uppercase">Monthly Posts</span>
                 <p className="text-2xl font-black text-white">
-                  {Number(viewingCreatorDetails.subscribers_count || viewingCreatorDetails.subscribers || 0).toLocaleString()} <span className="text-xs text-slate-400 font-normal">subs</span>
+                  {Number(viewingCreatorDetails.monthly_posts ?? viewingCreatorDetails.monthPosts ?? 0).toLocaleString()} <span className="text-xs text-slate-400 font-normal">posts</span>
                 </p>
-                <p className="text-[11px] text-slate-500">Target: {thresholds.minSubscribers} subs</p>
+                <p className="text-[11px] text-slate-500">Target: {thresholds.minPosts} in {thresholds.windowDays || 30} days</p>
               </div>
 
               <div className="p-4 rounded-2xl bg-[#0F141F] border border-slate-800/80 space-y-1">
@@ -493,8 +506,8 @@ export const AdminMonetizationPanel: React.FC<AdminMonetizationPanelProps> = ({ 
               <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
                 <tr>
                   <th className="py-3 px-4 font-medium">Channel / Creator</th>
-                  <th className="py-3 px-4 font-medium">Watch Hours</th>
-                  <th className="py-3 px-4 font-medium">Subscribers</th>
+                  <th className="py-3 px-4 font-medium">Monthly Watch Min</th>
+                  <th className="py-3 px-4 font-medium">Monthly Posts</th>
                   <th className="py-3 px-4 font-medium">Total Earnings</th>
                   <th className="py-3 px-4 font-medium">Status</th>
                   <th className="py-3 px-4 font-medium text-right">Moderation Actions</th>
@@ -502,12 +515,10 @@ export const AdminMonetizationPanel: React.FC<AdminMonetizationPanelProps> = ({ 
               </thead>
               <tbody className="divide-y divide-slate-800/60">
                 {filteredCreators.map((creator) => {
-                  const watchHrs = typeof creator.watch_hours === 'number' && creator.watch_hours > 0 && creator.watch_hours < 0.1
-                    ? creator.watch_hours.toFixed(3)
-                    : Number(creator.watch_hours || 0).toLocaleString();
-                  const subsCount = Number(creator.subscribers_count || creator.subscribers || 0);
-                  const meetsHours = Number(creator.watch_hours || 0) >= thresholds.minWatchHours;
-                  const meetsSubs = subsCount >= thresholds.minSubscribers;
+                  const watchMinutes = Number(creator.monthly_watch_minutes ?? creator.monthWatchMinutes ?? 0);
+                  const monthPosts = Number(creator.monthly_posts ?? creator.monthPosts ?? 0);
+                  const meetsMinutes = watchMinutes >= thresholds.minWatchMinutes;
+                  const meetsPosts = monthPosts >= thresholds.minPosts;
 
                   return (
                     <tr
@@ -535,26 +546,26 @@ export const AdminMonetizationPanel: React.FC<AdminMonetizationPanelProps> = ({ 
 
                       <td className="py-3 px-4">
                         <div className="font-mono font-semibold text-slate-200">
-                          {watchHrs} hrs
+                          {watchMinutes.toLocaleString()} min
                         </div>
                         <div className="text-[10px] text-slate-500">
-                          {meetsHours ? (
+                          {meetsMinutes ? (
                             <span className="text-emerald-400">✓ Target met</span>
                           ) : (
-                            <span className="text-amber-400">Need {Math.max(0, Math.round(thresholds.minWatchHours - (Number(creator.watch_hours) || 0)))} hrs</span>
+                            <span className="text-amber-400">Need {Math.max(0, Math.round(thresholds.minWatchMinutes - watchMinutes)).toLocaleString()} min</span>
                           )}
                         </div>
                       </td>
 
                       <td className="py-3 px-4">
                         <div className="font-mono font-semibold text-slate-200">
-                          {subsCount.toLocaleString()} subs
+                          {monthPosts.toLocaleString()} posts
                         </div>
                         <div className="text-[10px] text-slate-500">
-                          {meetsSubs ? (
+                          {meetsPosts ? (
                             <span className="text-emerald-400">✓ Target met</span>
                           ) : (
-                            <span className="text-amber-400">Need {Math.max(0, thresholds.minSubscribers - subsCount)}</span>
+                            <span className="text-amber-400">Need {Math.max(0, thresholds.minPosts - monthPosts)} more</span>
                           )}
                         </div>
                       </td>

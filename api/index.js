@@ -150516,8 +150516,11 @@ userPaymentRouter.get("/api/public/monetization", async (_req, res) => {
       contact_unlock_price: Number(modules.kunda_contact_unlock_price ?? 500),
       message_cost: Number(modules.kunda_message_cost ?? 50),
       free_messages: Number(modules.kunda_free_messages ?? 3),
-      creator_watch_hours_goal: Number(modules.creator_watch_hours_goal ?? 300),
-      creator_subscribers_goal: Number(modules.creator_subscribers_goal ?? 1e3),
+      creator_posts_goal: Number(modules.creator_posts_goal ?? 10),
+      creator_watch_minutes_goal: Number(modules.creator_watch_minutes_goal ?? 300),
+      monetization_window_days: Number(modules.monetization_window_days ?? 30),
+      creator_watch_hours_goal: Number(modules.creator_watch_minutes_goal ? Number(modules.creator_watch_minutes_goal) / 60 : 5),
+      creator_subscribers_goal: 0,
       google_ad_view_payout: Number(adsense.google_ad_view_payout ?? 2),
       google_ad_click_payout: Number(adsense.google_ad_click_payout ?? 4),
       custom_ad_view_payout: Number(adsense.custom_ad_view_payout ?? 10),
@@ -152684,6 +152687,15 @@ async function getSystemSetting4(key, defaultValue) {
       }
       if (key === "monetization_required_subscribers" && parsed?.monetization?.required_subscribers) {
         return String(parsed.monetization.required_subscribers);
+      }
+      if (key === "monetization_required_posts" && (parsed?.monetization?.required_posts || parsed?.modules?.creator_posts_goal)) {
+        return String(parsed?.monetization?.required_posts || parsed?.modules?.creator_posts_goal);
+      }
+      if (key === "monetization_required_watch_minutes" && (parsed?.monetization?.required_watch_minutes || parsed?.modules?.creator_watch_minutes_goal)) {
+        return String(parsed?.monetization?.required_watch_minutes || parsed?.modules?.creator_watch_minutes_goal);
+      }
+      if (key === "monetization_window_days" && (parsed?.monetization?.window_days || parsed?.modules?.monetization_window_days)) {
+        return String(parsed?.monetization?.window_days || parsed?.modules?.monetization_window_days);
       }
     }
   } catch {
@@ -154912,6 +154924,14 @@ app.post("/api/stories/:id/view", async (req, res) => {
     `).catch(() => {
     });
     await query("UPDATE core_stories SET views = COALESCE(views, 0) + 1 WHERE id = $1", [id]);
+    try {
+      const stRes = await query("SELECT id, user_id, duration, views, created_at FROM core_stories WHERE id = $1 LIMIT 1", [id]);
+      if (stRes.rowCount && stRes.rows[0]?.user_id) {
+        const st = stRes.rows[0];
+        await recordCreatorStoryEvent(st.id, String(st.user_id), Number(st.duration) || 5, Number(st.views) || 0, st.created_at);
+      }
+    } catch {
+    }
     let viewerUserId = "";
     let isNewViewer = false;
     const authHeader = req.headers.authorization;
@@ -154990,6 +155010,7 @@ app.post("/api/stories/:id/repost", authenticateToken, async (req, res) => {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP + ($9 || ' hours')::INTERVAL)`,
       [newId, userId, old.author_name, old.author_avatar, old.media_url, old.caption, old.media_type || "image", old.duration || 5, String(lifespanHours)]
     );
+    await recordCreatorStoryEvent(newId, userId, Number(old.duration) || 5, 0);
     return res.json({ success: true, message: `Story reposted successfully for ${lifespanHours} hours!`, newStoryId: newId });
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -155052,6 +155073,7 @@ app.post("/api/stories", authenticateToken, async (req, res) => {
       [storyId, req.user.id, authorName, authorAvatar, finalUrl, caption || "", determinedType, finalDuration, String(lifespanHours)]
     ).catch(() => {
     });
+    await recordCreatorStoryEvent(storyId, req.user.id, finalDuration, 0);
     const newStory = {
       id: storyId,
       authorId: req.user.id,
@@ -155693,35 +155715,26 @@ app.get("/api/creator/monetization-status", authenticateToken, async (req, res) 
   try {
     const userId = req.user.id;
     await ensureCreatorStudioTables();
-    const watchRes = await query(
-      `SELECT COALESCE(SUM(duration_seconds), 0) as total_seconds
-       FROM video_watch_time
-       WHERE creator_id = $1`,
-      [userId]
-    );
-    const totalSeconds = Number(watchRes.rows[0]?.total_seconds || 0);
-    const currentWatchHours = Math.round(totalSeconds / 3600 * 10) / 10;
-    const subRes = await query(
-      `SELECT COUNT(*) as count
-       FROM creator_subscribers
-       WHERE creator_id = $1`,
-      [userId]
-    );
+    const stats = await getCreatorMonetizationStats(userId);
+    const subRes = await query("SELECT COUNT(*) as count FROM creator_subscribers WHERE creator_id = $1", [userId]).catch(() => ({ rows: [{ count: 0 }] }));
     const currentSubscribers = Number(subRes.rows[0]?.count || 0);
-    const reqHoursStr = await getSystemSetting4("monetization_required_watch_hours", "300");
-    const reqSubsStr = await getSystemSetting4("monetization_required_subscribers", "30");
-    const requiredWatchHours = Number(reqHoursStr) || 300;
-    const requiredSubscribers = Number(reqSubsStr) || 30;
-    const userOverrideRes = await query(`SELECT monetization_status, monetization_warning FROM core_users WHERE id = $1`, [userId]).catch(() => ({ rows: [] }));
+    const userOverrideRes = await query("SELECT monetization_status, monetization_warning FROM core_users WHERE id = $1", [userId]).catch(() => ({ rows: [] }));
     const overrideStatus = userOverrideRes.rows[0]?.monetization_status || "auto";
     const monetizationNotice = userOverrideRes.rows[0]?.monetization_warning || null;
-    let isMonetized = currentWatchHours >= requiredWatchHours && currentSubscribers >= requiredSubscribers;
+    let isMonetized = stats.eligible;
     if (overrideStatus === "active") isMonetized = true;
     if (overrideStatus === "paused" || overrideStatus === "suspended") isMonetized = false;
     return res.json({
-      requiredWatchHours,
-      currentWatchHours,
-      requiredSubscribers,
+      requiredPosts: stats.requiredPosts,
+      currentMonthPosts: stats.monthPosts,
+      monthlyPosts: stats.monthPosts,
+      requiredWatchMinutes: stats.requiredWatchMinutes,
+      currentMonthWatchMinutes: stats.monthWatchMinutes,
+      monthlyWatchMinutes: stats.monthWatchMinutes,
+      monetizationWindowDays: stats.windowDays,
+      requiredWatchHours: Math.round(stats.requiredWatchMinutes / 60 * 10) / 10,
+      currentWatchHours: Math.round(stats.monthWatchMinutes / 60 * 10) / 10,
+      requiredSubscribers: 0,
       currentSubscribers,
       eligibleForAdRevenue: isMonetized,
       isMonetized,
@@ -155731,9 +155744,16 @@ app.get("/api/creator/monetization-status", authenticateToken, async (req, res) 
     });
   } catch (err) {
     return res.json({
-      requiredWatchHours: 300,
+      requiredPosts: 10,
+      currentMonthPosts: 0,
+      monthlyPosts: 0,
+      requiredWatchMinutes: 300,
+      currentMonthWatchMinutes: 0,
+      monthlyWatchMinutes: 0,
+      monetizationWindowDays: 30,
+      requiredWatchHours: 5,
       currentWatchHours: 0,
-      requiredSubscribers: 30,
+      requiredSubscribers: 0,
       currentSubscribers: 0,
       eligibleForAdRevenue: false,
       isMonetized: false,
@@ -155887,14 +155907,17 @@ app.get("/api/creator/studio-analytics", authenticateToken, async (req, res) => 
     ).catch(() => ({ rows: [{ story_count: 0, total_story_views: 0 }] }));
     const storyCount = Number(storiesRes.rows[0]?.story_count || 0);
     const totalStoryViews = Number(storiesRes.rows[0]?.total_story_views || 0);
-    const reqHoursStr = await getSystemSetting4("monetization_required_watch_hours", "300");
-    const reqSubsStr = await getSystemSetting4("monetization_required_subscribers", "30");
-    const requiredWatchHours = Number(reqHoursStr) || 300;
-    const requiredSubscribers = Number(reqSubsStr) || 30;
+    const monetizationStats = await getCreatorMonetizationStats(userId);
+    const requiredPosts = monetizationStats.requiredPosts;
+    const monthlyPosts = monetizationStats.monthPosts;
+    const requiredWatchMinutes = monetizationStats.requiredWatchMinutes;
+    const monthlyWatchMinutes = monetizationStats.monthWatchMinutes;
+    const requiredWatchHours = Math.round(requiredWatchMinutes / 60 * 10) / 10;
+    const requiredSubscribers = 0;
     const userOverrideRes = await query(`SELECT monetization_status, monetization_warning FROM core_users WHERE id = $1`, [userId]).catch(() => ({ rows: [] }));
     const overrideStatus = userOverrideRes.rows[0]?.monetization_status || "auto";
     const monetizationNotice = userOverrideRes.rows[0]?.monetization_warning || null;
-    let isMonetized = totalWatchHours >= requiredWatchHours && totalSubscribers >= requiredSubscribers;
+    let isMonetized = monetizationStats.eligible;
     if (overrideStatus === "active") isMonetized = true;
     if (overrideStatus === "paused" || overrideStatus === "suspended") isMonetized = false;
     return res.json({
@@ -155913,6 +155936,13 @@ app.get("/api/creator/studio-analytics", authenticateToken, async (req, res) => 
         todayCustomImpressions: Number(adData.today_custom_impressions || 0),
         todayCustomClicks: Number(adData.today_custom_clicks || 0),
         videosCount: videosRes.rowCount,
+        monthlyPosts,
+        monthPosts: monthlyPosts,
+        monthlyWatchMinutes,
+        monthWatchMinutes: monthlyWatchMinutes,
+        requiredPosts,
+        requiredWatchMinutes,
+        monetizationWindowDays: monetizationStats.windowDays,
         requiredWatchHours,
         requiredSubscribers,
         isMonetized,
@@ -156191,12 +156221,13 @@ app.post("/api/admin/videos/batch-import", authenticateToken, requireAdminRole, 
 });
 app.get("/api/admin/monetization/settings", authenticateToken, requireAdminRole, async (req, res) => {
   try {
-    const reqHoursStr = await getSystemSetting4("monetization_required_watch_hours", "300");
-    const reqSubsStr = await getSystemSetting4("monetization_required_subscribers", "30");
+    const reqm = await getMonetizationRequirements();
     return res.json({
       success: true,
-      requiredWatchHours: Number(reqHoursStr) || 300,
-      requiredSubscribers: Number(reqSubsStr) || 30
+      requiredPosts: reqm.minPosts,
+      requiredWatchMinutes: reqm.minWatchMinutes,
+      requiredWatchHours: Math.round(reqm.minWatchMinutes / 60 * 10) / 10,
+      windowDays: reqm.windowDays
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -156204,12 +156235,15 @@ app.get("/api/admin/monetization/settings", authenticateToken, requireAdminRole,
 });
 app.post("/api/admin/monetization/settings", authenticateToken, requireAdminRole, async (req, res) => {
   try {
-    const { requiredWatchHours, requiredSubscribers } = req.body;
-    if (requiredWatchHours !== void 0) {
-      await setSystemSetting4("monetization_required_watch_hours", String(Math.max(1, Number(requiredWatchHours) || 300)));
+    const { requiredPosts, requiredWatchMinutes, windowDays } = req.body;
+    if (requiredPosts !== void 0) {
+      await setSystemSetting4("monetization_required_posts", String(Math.max(1, Number(requiredPosts) || MONETIZATION_DEFAULTS.posts)));
     }
-    if (requiredSubscribers !== void 0) {
-      await setSystemSetting4("monetization_required_subscribers", String(Math.max(1, Number(requiredSubscribers) || 30)));
+    if (requiredWatchMinutes !== void 0) {
+      await setSystemSetting4("monetization_required_watch_minutes", String(Math.max(1, Number(requiredWatchMinutes) || MONETIZATION_DEFAULTS.watchMinutes)));
+    }
+    if (windowDays !== void 0) {
+      await setSystemSetting4("monetization_window_days", String(Math.max(1, Number(windowDays) || MONETIZATION_DEFAULTS.windowDays)));
     }
     return res.json({ success: true, message: "Monetization requirements updated in database." });
   } catch (err) {
@@ -156222,10 +156256,11 @@ app.get("/api/admin/creators/monetization", authenticateToken, requireAdminRole,
     });
     await query(`ALTER TABLE core_users ADD COLUMN IF NOT EXISTS monetization_warning TEXT;`).catch(() => {
     });
-    const reqHoursStr = await getSystemSetting4("monetization_required_watch_hours", "300");
-    const reqSubsStr = await getSystemSetting4("monetization_required_subscribers", "30");
-    const reqHours = Number(reqHoursStr) || 300;
-    const reqSubs = Number(reqSubsStr) || 30;
+    const req2 = await getMonetizationRequirements();
+    const reqPosts = req2.minPosts;
+    const reqWatchMinutes = req2.minWatchMinutes;
+    await ensureCreatorStudioTables();
+    await syncCreatorPostEvents();
     const creatorsRes = await query(`
       SELECT 
         u.id, 
@@ -156240,15 +156275,21 @@ app.get("/api/admin/creators/monetization", authenticateToken, requireAdminRole,
         COALESCE(v.video_views_seconds, 0) as video_views_seconds,
         COALESCE(w.total_seconds, 0) as total_watch_seconds,
         COALESCE(s.subscriber_count, 0) as subscriber_count,
+        COALESCE(pe.month_posts, 0) as month_posts,
+        COALESCE(pe.month_watch_seconds, 0) as month_watch_seconds,
         COALESCE(wl.total_earnings, 0) as total_earnings
       FROM core_users u
       LEFT JOIN (
-        SELECT 
-          user_id, 
-          COUNT(*) as video_count,
+        SELECT user_id, COUNT(*) as video_count,
           SUM(COALESCE(views, 0) * COALESCE(duration, 180)) as video_views_seconds
         FROM user_videos GROUP BY user_id
       ) v ON u.id = v.user_id
+      LEFT JOIN (
+        SELECT user_id, COUNT(*) as month_posts, COALESCE(SUM(watch_seconds), 0) as month_watch_seconds
+        FROM creator_post_events
+        WHERE created_at >= NOW() - ($1 * INTERVAL '1 day')
+        GROUP BY user_id
+      ) pe ON u.id = pe.user_id
       LEFT JOIN (
         SELECT creator_id, SUM(duration_seconds) as total_seconds FROM video_watch_time GROUP BY creator_id
       ) w ON (u.id = w.creator_id OR (u.channel_name IS NOT NULL AND u.channel_name = w.creator_id))
@@ -156257,9 +156298,9 @@ app.get("/api/admin/creators/monetization", authenticateToken, requireAdminRole,
       ) s ON (u.id = s.creator_id OR (u.channel_name IS NOT NULL AND u.channel_name = s.creator_id))
       LEFT JOIN core_wallets wl ON u.id = wl.user_id
       WHERE u.role != 'superadmin' OR u.channel_name IS NOT NULL
-      ORDER BY total_watch_seconds DESC, u.created_at DESC
+      ORDER BY month_watch_seconds DESC, total_watch_seconds DESC, u.created_at DESC
       LIMIT 100
-    `);
+    `, [req2.windowDays]);
     const creators = creatorsRes.rows.map((r5) => {
       const totalSec = (Number(r5.total_watch_seconds) || 0) + (Number(r5.video_views_seconds) || 0);
       const rawHours = totalSec / 3600;
@@ -156271,6 +156312,8 @@ app.get("/api/admin/creators/monetization", authenticateToken, requireAdminRole,
       }
       const subs = Number(r5.subscriber_count) || 0;
       const totalEarnings = Number(r5.total_earnings) || 0;
+      const monthPosts = Number(r5.month_posts) || 0;
+      const monthWatchMinutes = Math.round((Number(r5.month_watch_seconds) || 0) / 60 * 10) / 10;
       let status = r5.monetization_status;
       let isMonetized = false;
       if (status === "active") {
@@ -156278,7 +156321,7 @@ app.get("/api/admin/creators/monetization", authenticateToken, requireAdminRole,
       } else if (status === "paused" || status === "suspended") {
         isMonetized = false;
       } else {
-        isMonetized = watchHours >= reqHours && subs >= reqSubs;
+        isMonetized = monthPosts >= reqPosts && monthWatchMinutes >= reqWatchMinutes;
         status = isMonetized ? "active" : "not_monetized";
       }
       return {
@@ -156292,6 +156335,10 @@ app.get("/api/admin/creators/monetization", authenticateToken, requireAdminRole,
         videoCount: Number(r5.video_count) || 0,
         watch_hours: watchHours,
         watchHours,
+        monthly_posts: monthPosts,
+        monthPosts,
+        monthly_watch_minutes: monthWatchMinutes,
+        monthWatchMinutes,
         subscribers_count: subs,
         subscribers: subs,
         total_earnings: totalEarnings,
@@ -156303,7 +156350,7 @@ app.get("/api/admin/creators/monetization", authenticateToken, requireAdminRole,
         isMonetized
       };
     });
-    return res.json({ success: true, creators, requiredWatchHours: reqHours, requiredSubscribers: reqSubs });
+    return res.json({ success: true, creators, requiredPosts: reqPosts, requiredWatchMinutes: reqWatchMinutes, requiredWatchHours: Math.round(reqWatchMinutes / 60 * 10) / 10, requiredSubscribers: 0, windowDays: req2.windowDays });
   } catch (err) {
     return res.status(500).json({ error: err.message, creators: [] });
   }
@@ -157969,6 +158016,535 @@ app.get("/api/search", async (req, res) => {
     return res.status(500).json({ error: err.message });
   }
 });
+// ==================== CREATOR MONETIZATION REQUIREMENTS (MONTHLY POSTS + WATCH MINUTES) ==================== //
+const MONETIZATION_DEFAULTS = { posts: 10, watchMinutes: 300, windowDays: 30 };
+
+async function getMonetizationRequirements() {
+  const postsRaw = await getSystemSetting4("monetization_required_posts", "");
+  const minutesRaw = await getSystemSetting4("monetization_required_watch_minutes", "");
+  const daysRaw = await getSystemSetting4("monetization_window_days", "");
+  const minPosts = Number(postsRaw) || MONETIZATION_DEFAULTS.posts;
+  const minWatchMinutes = Number(minutesRaw) || MONETIZATION_DEFAULTS.watchMinutes;
+  const windowDays = Number(daysRaw) || MONETIZATION_DEFAULTS.windowDays;
+  if (!postsRaw) await setSystemSetting4("monetization_required_posts", String(minPosts)).catch(() => {});
+  if (!minutesRaw) await setSystemSetting4("monetization_required_watch_minutes", String(minWatchMinutes)).catch(() => {});
+  if (!daysRaw) await setSystemSetting4("monetization_window_days", String(windowDays)).catch(() => {});
+  return { minPosts, minWatchMinutes, windowDays };
+}
+
+let creatorMonetizationSchemaReady = false;
+async function ensureCreatorMonetizationSchema() {
+  if (creatorMonetizationSchemaReady) return;
+  await query(`
+    CREATE TABLE IF NOT EXISTS creator_post_events (
+      id VARCHAR(255) PRIMARY KEY,
+      user_id VARCHAR(255) NOT NULL,
+      post_type VARCHAR(20) NOT NULL DEFAULT 'video',
+      post_id VARCHAR(255) NOT NULL,
+      duration_seconds NUMERIC(12,2) DEFAULT 0,
+      watch_seconds NUMERIC(14,2) DEFAULT 0,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(post_type, post_id)
+    )
+  `).catch(() => {});
+  await query("CREATE INDEX IF NOT EXISTS idx_cpe_user_created ON creator_post_events(user_id, created_at DESC)").catch(() => {});
+  creatorMonetizationSchemaReady = true;
+}
+
+async function syncCreatorPostEvents(userId) {
+  await ensureCreatorMonetizationSchema();
+  const videoParams = [];
+  let videoFilter = "";
+  if (userId) {
+    videoParams.push(userId);
+    videoFilter = "AND v.user_id = $1";
+  }
+  await query(`
+    INSERT INTO creator_post_events (id, user_id, post_type, post_id, duration_seconds, watch_seconds, created_at)
+    SELECT 'cpe-v-' || v.id, v.user_id, 'video', v.id,
+           COALESCE(v.duration, 0),
+           COALESCE(v.watch_seconds, COALESCE(v.views, 0) * 10, 0),
+           COALESCE(v.created_at, NOW())
+    FROM user_videos v
+    WHERE v.user_id IS NOT NULL ${videoFilter}
+    ON CONFLICT (post_type, post_id) DO UPDATE SET
+      user_id = EXCLUDED.user_id,
+      duration_seconds = GREATEST(creator_post_events.duration_seconds, EXCLUDED.duration_seconds),
+      watch_seconds = GREATEST(creator_post_events.watch_seconds, EXCLUDED.watch_seconds),
+      created_at = LEAST(creator_post_events.created_at, EXCLUDED.created_at)
+  `, videoParams).catch(() => {});
+
+  const storyParams = [];
+  let storyFilter = "";
+  if (userId) {
+    storyParams.push(userId);
+    storyFilter = "AND s.user_id = $1";
+  }
+  await query(`
+    INSERT INTO creator_post_events (id, user_id, post_type, post_id, duration_seconds, watch_seconds, created_at)
+    SELECT 'cpe-s-' || s.id, s.user_id, 'story', s.id,
+           COALESCE(s.duration, 5),
+           COALESCE(s.duration, 5) * COALESCE(s.views, 0),
+           COALESCE(s.created_at, NOW())
+    FROM core_stories s
+    WHERE s.user_id IS NOT NULL ${storyFilter}
+    ON CONFLICT (post_type, post_id) DO UPDATE SET
+      user_id = EXCLUDED.user_id,
+      duration_seconds = GREATEST(creator_post_events.duration_seconds, EXCLUDED.duration_seconds),
+      watch_seconds = GREATEST(creator_post_events.watch_seconds, EXCLUDED.watch_seconds),
+      created_at = LEAST(creator_post_events.created_at, EXCLUDED.created_at)
+  `, storyParams).catch(() => {});
+}
+
+async function recordCreatorStoryEvent(storyId, userId, durationSeconds, views = 0, createdAt) {
+  await ensureCreatorMonetizationSchema();
+  const dur = Number(durationSeconds) || 5;
+  await query(
+    `INSERT INTO creator_post_events (id, user_id, post_type, post_id, duration_seconds, watch_seconds, created_at)
+     VALUES ($1, $2, 'story', $3, $4, $5, COALESCE($6, NOW()))
+     ON CONFLICT (post_type, post_id) DO UPDATE SET
+       user_id = EXCLUDED.user_id,
+       duration_seconds = GREATEST(creator_post_events.duration_seconds, EXCLUDED.duration_seconds),
+       watch_seconds = GREATEST(creator_post_events.watch_seconds, EXCLUDED.watch_seconds)`,
+    ["cpe-s-" + storyId, userId, storyId, dur, dur * (Number(views) || 0), createdAt || null]
+  ).catch(() => {});
+}
+
+async function getCreatorMonetizationStats(userId) {
+  const req = await getMonetizationRequirements();
+  await ensureCreatorStudioTables();
+  await syncCreatorPostEvents(userId);
+  const res = await query(
+    `SELECT COUNT(*)::int as post_count, COALESCE(SUM(watch_seconds), 0) as watch_seconds
+     FROM creator_post_events
+     WHERE user_id = $1 AND created_at >= NOW() - ($2 * INTERVAL '1 day')`,
+    [userId, req.windowDays]
+  ).catch(() => ({ rows: [{ post_count: 0, watch_seconds: 0 }] }));
+  const monthPosts = Number(res.rows[0]?.post_count || 0);
+  const watchSeconds = Number(res.rows[0]?.watch_seconds || 0);
+  const monthWatchMinutes = Math.round((watchSeconds / 60) * 10) / 10;
+  return {
+    monthPosts,
+    monthWatchSeconds: watchSeconds,
+    monthWatchMinutes,
+    requiredPosts: req.minPosts,
+    requiredWatchMinutes: req.minWatchMinutes,
+    windowDays: req.windowDays,
+    eligible: monthPosts >= req.minPosts && monthWatchMinutes >= req.minWatchMinutes
+  };
+}
+
+// ==================== NOTIFICATION CENTER ==================== //
+let __ncSchemaReady = false;
+async function ensureNotificationCenterSchema() {
+  if (__ncSchemaReady) return;
+  await query(`
+    CREATE TABLE IF NOT EXISTS notification_center (
+      id VARCHAR(255) PRIMARY KEY,
+      title VARCHAR(255) NOT NULL,
+      message TEXT NOT NULL,
+      action_url TEXT,
+      target_type VARCHAR(20) DEFAULT 'all',
+      target_user_ids JSONB,
+      is_active BOOLEAN DEFAULT true,
+      start_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      expires_at TIMESTAMP WITH TIME ZONE,
+      auto_close BOOLEAN DEFAULT false,
+      auto_close_seconds INT DEFAULT 8,
+      show_frequency_per_day INT DEFAULT 3,
+      created_by VARCHAR(255),
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `).catch(() => {});
+  await query(`
+    CREATE TABLE IF NOT EXISTS notification_center_views (
+      id VARCHAR(255) PRIMARY KEY,
+      notification_id VARCHAR(255) NOT NULL,
+      viewer_user_id VARCHAR(255),
+      viewer_name VARCHAR(255),
+      viewer_email VARCHAR(255),
+      visitor_id VARCHAR(255),
+      is_authenticated BOOLEAN DEFAULT false,
+      ip_address VARCHAR(255),
+      location TEXT,
+      user_agent TEXT,
+      viewed_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `).catch(() => {});
+  await query(`
+    CREATE TABLE IF NOT EXISTS notification_center_viewer_state (
+      id VARCHAR(255) PRIMARY KEY,
+      notification_id VARCHAR(255) NOT NULL,
+      viewer_key VARCHAR(255) NOT NULL,
+      viewer_user_id VARCHAR(255),
+      day VARCHAR(10),
+      shows_today INT DEFAULT 0,
+      last_shown_at TIMESTAMP WITH TIME ZONE,
+      next_show_at TIMESTAMP WITH TIME ZONE,
+      dismissed_forever BOOLEAN DEFAULT false,
+      dismissed_at TIMESTAMP WITH TIME ZONE,
+      updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(notification_id, viewer_key)
+    )
+  `).catch(() => {});
+  await query("CREATE INDEX IF NOT EXISTS idx_ncenter_active ON notification_center(is_active, expires_at)").catch(() => {});
+  await query("CREATE INDEX IF NOT EXISTS idx_ncenter_views_notif ON notification_center_views(notification_id, viewed_at DESC)").catch(() => {});
+  await query("CREATE INDEX IF NOT EXISTS idx_ncenter_state_notif ON notification_center_viewer_state(notification_id)").catch(() => {});
+  __ncSchemaReady = true;
+}
+
+function __ncClientIp(req) {
+  const fwd = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+  return fwd || String(req.ip || req.socket?.remoteAddress || "").trim();
+}
+
+function __ncLocation(req, timezone) {
+  const city = req.headers["x-vercel-ip-city"];
+  const region = req.headers["x-vercel-ip-region"];
+  const country = req.headers["x-vercel-ip-country"];
+  const parts = [city, region, country].filter(Boolean).map((v) => {
+    try { return decodeURIComponent(String(v)); } catch { return String(v); }
+  });
+  if (parts.length) return parts.join(", ");
+  if (timezone) return String(timezone);
+  return "Unknown location";
+}
+
+function __ncParseTargets(raw) {
+  if (Array.isArray(raw)) return raw.map((v) => String(v).trim()).filter(Boolean);
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map((v) => String(v).trim()).filter(Boolean);
+    } catch {}
+  }
+  return [];
+}
+
+async function __ncResolveViewer(req) {
+  let userId = null;
+  let userName = null;
+  let userEmail = null;
+  const authHeader = req.headers?.authorization;
+  if (authHeader && String(authHeader).startsWith("Bearer ")) {
+    const decoded = verifyToken(String(authHeader).substring(7));
+    if (decoded?.id) {
+      userId = String(decoded.id);
+      const uRes = await query("SELECT name, channel_name, email FROM core_users WHERE id = $1 LIMIT 1", [userId]).catch(() => ({ rows: [] }));
+      const u = uRes.rows?.[0];
+      userName = u?.channel_name || u?.name || decoded.email?.split("@")[0] || "Member";
+      userEmail = u?.email || decoded.email || null;
+    }
+  }
+  const visitorIdRaw =
+    req.body?.visitor_id || req.body?.visitorId || req.query?.visitor_id || req.query?.visitorId ||
+    req.headers["x-visitor-id"] || null;
+  const visitorId = visitorIdRaw ? String(visitorIdRaw).trim().slice(0, 120) : null;
+  const fallbackGuest = "guest_" + crypto22.createHash("sha1").update(`${__ncClientIp(req)}|${req.headers["user-agent"] || ""}`).digest("hex").slice(0, 16);
+  const viewerKey = userId ? `user:${userId}` : `guest:${visitorId || fallbackGuest}`;
+  return { userId, userName, userEmail, visitorId: visitorId || fallbackGuest, viewerKey, isAuthenticated: Boolean(userId) };
+}
+
+app.get("/api/notifications/center/active", async (req, res) => {
+  try {
+    await ensureNotificationCenterSchema();
+    const viewer = await __ncResolveViewer(req);
+    const timezone = String(req.query?.timezone || req.body?.timezone || "").trim() || undefined;
+    const today = new Date().toISOString().slice(0, 10);
+    const now = new Date();
+    const notifsRes = await query(
+      `SELECT * FROM notification_center
+       WHERE COALESCE(is_active, true) = true
+         AND COALESCE(start_at, created_at) <= NOW()
+         AND (expires_at IS NULL OR expires_at > NOW())
+       ORDER BY created_at DESC
+       LIMIT 25`
+    ).catch(() => ({ rows: [] }));
+
+    for (const n of notifsRes.rows) {
+      if (n.target_type === "selected") {
+        const targets = __ncParseTargets(n.target_user_ids);
+        const matches = Boolean(
+          (viewer.userId && targets.includes(viewer.userId)) ||
+          (viewer.userEmail && targets.some((t) => t.toLowerCase() === String(viewer.userEmail).toLowerCase()))
+        );
+        if (!matches) continue;
+      }
+      const stateRes = await query(
+        "SELECT * FROM notification_center_viewer_state WHERE notification_id = $1 AND viewer_key = $2 LIMIT 1",
+        [n.id, viewer.viewerKey]
+      ).catch(() => ({ rows: [] }));
+      let state = stateRes.rows?.[0];
+      if (state?.dismissed_forever) continue;
+      if (!state) {
+        const created = await query(
+          `INSERT INTO notification_center_viewer_state
+             (id, notification_id, viewer_key, viewer_user_id, day, shows_today, updated_at)
+           VALUES ($1, $2, $3, $4, $5, 0, NOW())
+           ON CONFLICT (notification_id, viewer_key) DO UPDATE SET
+             viewer_user_id = COALESCE(EXCLUDED.viewer_user_id, notification_center_viewer_state.viewer_user_id)
+           RETURNING *`,
+          ["ncs_" + crypto22.randomUUID(), n.id, viewer.viewerKey, viewer.userId, today]
+        ).catch(() => ({ rows: [] }));
+        state = created.rows?.[0];
+        if (!state) continue;
+      }
+      if (state.day !== today) {
+        await query(
+          "UPDATE notification_center_viewer_state SET day = $1, shows_today = 0, next_show_at = NULL, updated_at = NOW() WHERE id = $2",
+          [today, state.id]
+        ).catch(() => {});
+        state.day = today;
+        state.shows_today = 0;
+        state.next_show_at = null;
+      }
+      const freq = Math.max(1, Number(n.show_frequency_per_day) || 3);
+      const showsToday = Number(state.shows_today) || 0;
+      if (showsToday >= freq) continue;
+      const nextShowAt = state.next_show_at ? new Date(state.next_show_at) : null;
+      const dueNow = showsToday === 0 || (nextShowAt && nextShowAt.getTime() <= now.getTime());
+      if (!dueNow) continue;
+
+      const nextCount = showsToday + 1;
+      let nextAt = null;
+      if (nextCount < freq) {
+        const randMinutes = 90 + Math.floor(Math.random() * 300);
+        let candidate = new Date(now.getTime() + randMinutes * 60000);
+        const expires = n.expires_at ? new Date(n.expires_at) : null;
+        if (expires && candidate.getTime() >= expires.getTime()) candidate = new Date(expires.getTime() - 60000);
+        if (candidate.getTime() > now.getTime() + 15000) nextAt = candidate;
+      }
+      await query(
+        `UPDATE notification_center_viewer_state
+         SET day = $1, viewer_user_id = COALESCE($2, viewer_user_id),
+             shows_today = $3, last_shown_at = NOW(), next_show_at = $4, updated_at = NOW()
+         WHERE id = $5`,
+        [today, viewer.userId, nextCount, nextAt, state.id]
+      ).catch(() => {});
+      await query(
+        `INSERT INTO notification_center_views
+           (id, notification_id, viewer_user_id, viewer_name, viewer_email, visitor_id, is_authenticated, ip_address, location, user_agent)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [
+          "ncv_" + crypto22.randomUUID(), n.id, viewer.userId, viewer.userName, viewer.userEmail,
+          viewer.visitorId, viewer.isAuthenticated, __ncClientIp(req), __ncLocation(req, timezone),
+          String(req.headers["user-agent"] || "").slice(0, 500)
+        ]
+      ).catch(() => {});
+      const nextCheckSeconds = nextAt
+        ? Math.max(30, Math.min(3600, Math.round((nextAt.getTime() - now.getTime()) / 1000)))
+        : 300;
+      return res.json({
+        success: true,
+        notification: {
+          id: n.id,
+          title: n.title,
+          message: n.message,
+          action_url: n.action_url || null,
+          auto_close: Boolean(n.auto_close),
+          auto_close_seconds: Number(n.auto_close_seconds) || 8,
+          expires_at: n.expires_at,
+          show_frequency_per_day: freq
+        },
+        next_check_seconds: nextCheckSeconds
+      });
+    }
+    return res.json({ success: true, notification: null, next_check_seconds: 300 });
+  } catch (err) {
+    return res.json({ success: false, notification: null, next_check_seconds: 300, error: err.message });
+  }
+});
+
+app.post("/api/notifications/center/:id/dismiss", async (req, res) => {
+  try {
+    await ensureNotificationCenterSchema();
+    const notificationId = String(req.params.id);
+    const viewer = await __ncResolveViewer(req);
+    const today = new Date().toISOString().slice(0, 10);
+    await query(
+      `INSERT INTO notification_center_viewer_state
+         (id, notification_id, viewer_key, viewer_user_id, day, shows_today, dismissed_forever, dismissed_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, 0, true, NOW(), NOW())
+       ON CONFLICT (notification_id, viewer_key) DO UPDATE SET
+         viewer_user_id = COALESCE(EXCLUDED.viewer_user_id, notification_center_viewer_state.viewer_user_id),
+         dismissed_forever = true, dismissed_at = NOW(), updated_at = NOW()`,
+      ["ncs_" + crypto22.randomUUID(), notificationId, viewer.viewerKey, viewer.userId, today]
+    );
+    return res.json({ success: true, message: "Notification dismissed. It won't be shown again." });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get("/api/admin/notifications/center", authenticateToken, requireAdminRole, async (_req, res) => {
+  try {
+    await ensureNotificationCenterSchema();
+    const list = await query(`
+      SELECT n.*,
+        COALESCE(v.total_views, 0) as total_views,
+        COALESCE(v.unique_viewers, 0) as unique_viewers,
+        COALESCE(v.logged_in_views, 0) as logged_in_views,
+        COALESCE(v.guest_views, 0) as guest_views,
+        COALESCE(d.dismissals, 0) as dismissals
+      FROM notification_center n
+      LEFT JOIN (
+        SELECT notification_id, COUNT(*) as total_views,
+          COUNT(DISTINCT COALESCE(viewer_user_id, visitor_id, ip_address)) as unique_viewers,
+          COUNT(*) FILTER (WHERE is_authenticated = true) as logged_in_views,
+          COUNT(*) FILTER (WHERE COALESCE(is_authenticated, false) = false) as guest_views
+        FROM notification_center_views GROUP BY notification_id
+      ) v ON v.notification_id = n.id
+      LEFT JOIN (
+        SELECT notification_id, COUNT(*) as dismissals
+        FROM notification_center_viewer_state WHERE dismissed_forever = true GROUP BY notification_id
+      ) d ON d.notification_id = n.id
+      ORDER BY n.created_at DESC LIMIT 100
+    `);
+    const now = Date.now();
+    const notifications = list.rows.map((n) => {
+      const active = Boolean(n.is_active) && new Date(n.start_at || n.created_at).getTime() <= now && (!n.expires_at || new Date(n.expires_at).getTime() > now);
+      return {
+        ...n,
+        target_user_ids: __ncParseTargets(n.target_user_ids),
+        is_currently_active: active,
+        total_views: Number(n.total_views) || 0,
+        unique_viewers: Number(n.unique_viewers) || 0,
+        logged_in_views: Number(n.logged_in_views) || 0,
+        guest_views: Number(n.guest_views) || 0,
+        dismissals: Number(n.dismissals) || 0
+      };
+    });
+    return res.json({ success: true, notifications });
+  } catch (err) {
+    return res.status(500).json({ success: false, notifications: [], error: err.message });
+  }
+});
+
+app.post("/api/admin/notifications/center", authenticateToken, requireAdminRole, async (req, res) => {
+  try {
+    await ensureNotificationCenterSchema();
+    const { title, message, action_url, target_type = "all", target_user_ids = [], duration_hours, expires_at, auto_close = false, auto_close_seconds = 8, show_frequency_per_day = 3 } = req.body || {};
+    if (!title || !String(title).trim()) return res.status(400).json({ success: false, error: "Notification title is required." });
+    if (!message || !String(message).trim()) return res.status(400).json({ success: false, error: "Notification message is required." });
+    const targetType = target_type === "selected" ? "selected" : "all";
+    const targets = Array.isArray(target_user_ids) ? target_user_ids.map((v) => String(v).trim()).filter(Boolean) : [];
+    if (targetType === "selected" && targets.length === 0) return res.status(400).json({ success: false, error: "Choose at least one user for a targeted notification." });
+    let finalExpires = null;
+    if (expires_at) {
+      const d = new Date(expires_at);
+      if (isNaN(d.getTime())) return res.status(400).json({ success: false, error: "Invalid expiry date." });
+      finalExpires = d;
+    } else {
+      finalExpires = new Date(Date.now() + Math.max(0.1, Number(duration_hours) || 24) * 3600000);
+    }
+    const id = "ncenter_" + Date.now() + "_" + crypto22.randomBytes(4).toString("hex");
+    const inserted = await query(
+      `INSERT INTO notification_center
+         (id, title, message, action_url, target_type, target_user_ids, is_active, start_at, expires_at,
+          auto_close, auto_close_seconds, show_frequency_per_day, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, true, NOW(), $7, $8, $9, $10, $11)
+       RETURNING *`,
+      [id, String(title).trim(), String(message).trim(), action_url ? String(action_url).trim() : null, targetType, JSON.stringify(targets), finalExpires, Boolean(auto_close), Math.max(1, Math.min(600, Number(auto_close_seconds) || 8)), Math.max(1, Math.min(20, Number(show_frequency_per_day) || 3)), req.user?.id || null]
+    );
+    return res.status(201).json({ success: true, notification: inserted.rows[0] });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.patch("/api/admin/notifications/center/:id", authenticateToken, requireAdminRole, async (req, res) => {
+  try {
+    await ensureNotificationCenterSchema();
+    const id = String(req.params.id);
+    const { is_active, title, message, action_url, auto_close, auto_close_seconds, show_frequency_per_day, duration_hours, expires_at } = req.body || {};
+    const existingRes = await query("SELECT * FROM notification_center WHERE id = $1 LIMIT 1", [id]);
+    if (!existingRes.rowCount) return res.status(404).json({ success: false, error: "Notification not found." });
+    const existing = existingRes.rows[0];
+    let finalExpires = existing.expires_at;
+    if (expires_at !== void 0) {
+      const d = new Date(expires_at);
+      if (isNaN(d.getTime())) return res.status(400).json({ success: false, error: "Invalid expiry date." });
+      finalExpires = d;
+    } else if (duration_hours !== void 0) {
+      finalExpires = new Date(Date.now() + Math.max(0.1, Number(duration_hours) || 24) * 3600000);
+    }
+    const updated = await query(
+      `UPDATE notification_center SET
+         is_active = COALESCE($1, is_active),
+         title = COALESCE($2, title),
+         message = COALESCE($3, message),
+         action_url = COALESCE($4, action_url),
+         auto_close = COALESCE($5, auto_close),
+         auto_close_seconds = COALESCE($6, auto_close_seconds),
+         show_frequency_per_day = COALESCE($7, show_frequency_per_day),
+         expires_at = $8, updated_at = NOW()
+       WHERE id = $9 RETURNING *`,
+      [
+        is_active !== void 0 ? Boolean(is_active) : null,
+        title !== void 0 ? String(title).trim() : null,
+        message !== void 0 ? String(message).trim() : null,
+        action_url !== void 0 ? (action_url ? String(action_url).trim() : null) : null,
+        auto_close !== void 0 ? Boolean(auto_close) : null,
+        auto_close_seconds !== void 0 ? Math.max(1, Math.min(600, Number(auto_close_seconds) || 8)) : null,
+        show_frequency_per_day !== void 0 ? Math.max(1, Math.min(20, Number(show_frequency_per_day) || 3)) : null,
+        finalExpires, id
+      ]
+    );
+    return res.json({ success: true, notification: updated.rows[0] });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.delete("/api/admin/notifications/center/:id", authenticateToken, requireAdminRole, async (req, res) => {
+  try {
+    await ensureNotificationCenterSchema();
+    const id = String(req.params.id);
+    await query("DELETE FROM notification_center_views WHERE notification_id = $1", [id]).catch(() => {});
+    await query("DELETE FROM notification_center_viewer_state WHERE notification_id = $1", [id]).catch(() => {});
+    await query("DELETE FROM notification_center WHERE id = $1", [id]);
+    return res.json({ success: true });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get("/api/admin/notifications/center/:id/analytics", authenticateToken, requireAdminRole, async (req, res) => {
+  try {
+    await ensureNotificationCenterSchema();
+    const id = String(req.params.id);
+    const notifRes = await query("SELECT * FROM notification_center WHERE id = $1 LIMIT 1", [id]);
+    if (!notifRes.rowCount) return res.status(404).json({ success: false, error: "Notification not found." });
+    const viewsRes = await query("SELECT * FROM notification_center_views WHERE notification_id = $1 ORDER BY viewed_at DESC LIMIT 1000", [id]).catch(() => ({ rows: [] }));
+    const stateRes = await query(
+      `SELECT COUNT(*) FILTER (WHERE dismissed_forever = true)::int as dismissals,
+              COUNT(DISTINCT viewer_key)::int as tracked_viewers
+       FROM notification_center_viewer_state WHERE notification_id = $1`, [id]
+    ).catch(() => ({ rows: [{ dismissals: 0, tracked_viewers: 0 }] }));
+    const views = viewsRes.rows.map((v) => ({
+      id: v.id, user_id: v.viewer_user_id, name: v.viewer_name, email: v.viewer_email,
+      visitor_id: v.visitor_id, is_authenticated: Boolean(v.is_authenticated),
+      ip_address: v.ip_address, location: v.location, user_agent: v.user_agent, viewed_at: v.viewed_at
+    }));
+    const uniqueKeys = new Set(views.map((v) => v.user_id || v.visitor_id || v.ip_address));
+    return res.json({
+      success: true,
+      notification: notifRes.rows[0],
+      summary: {
+        total_views: views.length,
+        unique_viewers: uniqueKeys.size,
+        logged_in_views: views.filter((v) => v.is_authenticated).length,
+        guest_views: views.filter((v) => !v.is_authenticated).length,
+        dismissals: Number(stateRes.rows[0]?.dismissals || 0)
+      },
+      views
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 app.post("/api/storage/upload", authenticateToken, async (req, res) => {
   try {
     const { fileName, mimeType, base64Data } = req.body;
@@ -160369,15 +160945,22 @@ app.post("/api/admin/settings/all-apps", authenticateToken, requireAdminRole, as
       if (m3.kunda_free_messages !== void 0) {
         await setSystemSetting4("kunda_free_messages", String(Math.max(0, Number(m3.kunda_free_messages) || 3)));
       }
-      if (m3.creator_watch_hours_goal !== void 0 || m3.min_watch_hours !== void 0) {
-        const wh = String(Math.max(0, Number(m3.creator_watch_hours_goal ?? m3.min_watch_hours) || 300));
-        await setSystemSetting4("monetization_required_watch_hours", wh);
-        await setSystemSetting4("creator_watch_hours_goal", wh);
+      if (m3.creator_posts_goal !== void 0 || m3.min_posts !== void 0) {
+        const ps = String(Math.max(1, Number(m3.creator_posts_goal ?? m3.min_posts) || MONETIZATION_DEFAULTS.posts));
+        await setSystemSetting4("monetization_required_posts", ps);
+        await setSystemSetting4("creator_posts_goal", ps);
       }
-      if (m3.creator_subscribers_goal !== void 0 || m3.min_subscribers !== void 0) {
-        const sb = String(Math.max(0, Number(m3.creator_subscribers_goal ?? m3.min_subscribers) || 30));
-        await setSystemSetting4("monetization_required_subscribers", sb);
-        await setSystemSetting4("creator_subscribers_goal", sb);
+      if (m3.creator_watch_minutes_goal !== void 0 || m3.min_watch_minutes !== void 0) {
+        const wm = String(Math.max(1, Number(m3.creator_watch_minutes_goal ?? m3.min_watch_minutes) || MONETIZATION_DEFAULTS.watchMinutes));
+        await setSystemSetting4("monetization_required_watch_minutes", wm);
+        await setSystemSetting4("creator_watch_minutes_goal", wm);
+        await setSystemSetting4("monetization_required_watch_hours", String(Math.round(Number(wm) / 60 * 10) / 10));
+      }
+      if (m3.monetization_window_days !== void 0) {
+        await setSystemSetting4("monetization_window_days", String(Math.max(1, Number(m3.monetization_window_days) || MONETIZATION_DEFAULTS.windowDays)));
+      }
+      if (m3.creator_watch_hours_goal !== void 0 && m3.creator_watch_minutes_goal === void 0 && m3.min_watch_minutes === void 0) {
+        await setSystemSetting4("monetization_required_watch_minutes", String(Math.max(1, Math.round((Number(m3.creator_watch_hours_goal) || 5) * 60))));
       }
       if (m3.min_withdrawal_amount !== void 0) {
         await setSystemSetting4("min_withdrawal_amount", String(Math.max(100, Number(m3.min_withdrawal_amount) || 500)));
@@ -160415,15 +160998,17 @@ app.post("/api/admin/settings/all-apps", authenticateToken, requireAdminRole, as
 });
 app.get("/api/admin/settings/monetization", authenticateAdmin, async (req, res) => {
   try {
-    const minWatchHours = Number(await getSystemSetting4("monetization_required_watch_hours", "300")) || 300;
-    const minSubscribers = Number(await getSystemSetting4("monetization_required_subscribers", "30")) || 30;
+    const reqm = await getMonetizationRequirements();
     const creatorSharePercent = Number(await getSystemSetting4("creator_revenue_share_pct", "70")) || 70;
     const defaultCpmRwf = Number(await getSystemSetting4("default_cpm_rwf", "1200")) || 1200;
     return res.json({
       success: true,
       settings: {
-        minWatchHours,
-        minSubscribers,
+        minPosts: reqm.minPosts,
+        minWatchMinutes: reqm.minWatchMinutes,
+        minWatchHours: Math.round(reqm.minWatchMinutes / 60 * 10) / 10,
+        minSubscribers: 0,
+        windowDays: reqm.windowDays,
         creatorSharePercent,
         defaultCpmRwf
       }
@@ -160434,16 +161019,24 @@ app.get("/api/admin/settings/monetization", authenticateAdmin, async (req, res) 
 });
 app.post("/api/admin/settings/monetization", authenticateToken, requireAdminRole, async (req, res) => {
   try {
-    const { minWatchHours, minSubscribers, creatorSharePercent, defaultCpmRwf } = req.body;
-    if (minWatchHours !== void 0) {
-      const wh = String(Math.max(0, Number(minWatchHours)));
-      await setSystemSetting4("monetization_required_watch_hours", wh);
-      await setSystemSetting4("creator_watch_hours_goal", wh);
+    const { minPosts, minWatchMinutes, minWatchHours, minSubscribers, windowDays, creatorSharePercent, defaultCpmRwf } = req.body;
+    let nextMinutes = minWatchMinutes;
+    if (nextMinutes === void 0 && minWatchHours !== void 0) {
+      nextMinutes = Math.round((Number(minWatchHours) || 5) * 60);
     }
-    if (minSubscribers !== void 0) {
-      const sb = String(Math.max(0, Number(minSubscribers)));
-      await setSystemSetting4("monetization_required_subscribers", sb);
-      await setSystemSetting4("creator_subscribers_goal", sb);
+    if (minPosts !== void 0) {
+      const ps = String(Math.max(1, Number(minPosts) || MONETIZATION_DEFAULTS.posts));
+      await setSystemSetting4("monetization_required_posts", ps);
+      await setSystemSetting4("creator_posts_goal", ps);
+    }
+    if (nextMinutes !== void 0) {
+      const wm = String(Math.max(1, Number(nextMinutes) || MONETIZATION_DEFAULTS.watchMinutes));
+      await setSystemSetting4("monetization_required_watch_minutes", wm);
+      await setSystemSetting4("creator_watch_minutes_goal", wm);
+      await setSystemSetting4("monetization_required_watch_hours", String(Math.round(Number(wm) / 60 * 10) / 10));
+    }
+    if (windowDays !== void 0) {
+      await setSystemSetting4("monetization_window_days", String(Math.max(1, Number(windowDays) || MONETIZATION_DEFAULTS.windowDays)));
     }
     if (creatorSharePercent !== void 0) {
       await setSystemSetting4("creator_revenue_share_pct", String(Math.max(1, Math.min(99, Number(creatorSharePercent)))));
@@ -160458,8 +161051,9 @@ app.post("/api/admin/settings/monetization", authenticateToken, requireAdminRole
     } catch {
     }
     currentSettings.modules = currentSettings.modules || {};
-    if (minWatchHours !== void 0) currentSettings.modules.creator_watch_hours_goal = Number(minWatchHours);
-    if (minSubscribers !== void 0) currentSettings.modules.creator_subscribers_goal = Number(minSubscribers);
+    if (minPosts !== void 0) currentSettings.modules.creator_posts_goal = Number(minPosts) || MONETIZATION_DEFAULTS.posts;
+    if (nextMinutes !== void 0) currentSettings.modules.creator_watch_minutes_goal = Number(nextMinutes) || MONETIZATION_DEFAULTS.watchMinutes;
+    if (windowDays !== void 0) currentSettings.modules.monetization_window_days = Number(windowDays) || MONETIZATION_DEFAULTS.windowDays;
     await query(`
       INSERT INTO core_system_settings (key, value, description, updated_at)
       VALUES ('platform_all_apps', $1, 'All-Apps control and platform settings', CURRENT_TIMESTAMP)
@@ -161318,8 +161912,11 @@ app.get("/api/settings", async (req, res) => {
       welcome_bonus_amount: 100,
       referral_reward: 50,
       affiliate_commission_percentage: 15,
-      monetization_required_watch_hours: 300,
-      monetization_required_subscribers: 30,
+      monetization_required_posts: 10,
+      monetization_required_watch_minutes: 300,
+      monetization_window_days: 30,
+      monetization_required_watch_hours: 5,
+      monetization_required_subscribers: 0,
       contact_unlock_price: 500,
       kunda_creator_rev_share_pct: 15,
       kunda_message_cost: 50,

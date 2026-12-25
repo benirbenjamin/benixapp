@@ -27,6 +27,7 @@ import { getAuthToken } from './client/services/api';
 import { RouteAnalyticsTracker } from './client/analytics/tracker';
 import { ScrollToTop } from './client/components/common/ScrollToTop';
 import { syncBrandingFromServer, applyPlatformFavicon, getStoredBranding } from './client/utils/branding';
+import { NotificationCenterPopup } from './client/components/common/NotificationCenterPopup';
 import { reloadOnceForChunkError } from './client/utils/chunkRecovery';
 
 // Dynamic code-splitting helper for named and default exports
@@ -207,6 +208,7 @@ export const App: React.FC = () => {
                         <Router>
                           <ScrollToTop />
                           <BrandingSync />
+                          <NotificationCenterPopup />
                           <RouteAnalyticsTracker />
                           <Suspense fallback={<PageLoader />}>
                             <Routes>

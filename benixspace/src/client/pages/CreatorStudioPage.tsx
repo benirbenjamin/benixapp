@@ -75,6 +75,11 @@ interface StudioAnalytics {
   todayCustomImpressions?: number;
   todayCustomClicks?: number;
   videosCount: number;
+  monthlyPosts?: number;
+  monthlyWatchMinutes?: number;
+  requiredPosts?: number;
+  requiredWatchMinutes?: number;
+  monetizationWindowDays?: number;
   requiredWatchHours: number;
   requiredSubscribers: number;
   isMonetized: boolean;
@@ -316,7 +321,7 @@ export const CreatorStudioPage: React.FC = () => {
           <Film className="w-12 h-12 text-purple-400 mx-auto" />
           <h2 className="text-xl font-black">Benix Creator Studio</h2>
           <p className="text-xs text-slate-400">
-            Log in to manage your creator channel, track real-time watch hours, subscribers, and broadcast revenue.
+            Log in to manage your creator channel, track monthly posts, watch minutes, and broadcast revenue.
           </p>
           <button
             onClick={() => navigate('/videos')}
@@ -329,28 +334,21 @@ export const CreatorStudioPage: React.FC = () => {
     );
   }
 
-  const watchHours = analytics?.totalWatchHours || 0;
-  const subs = analytics?.totalSubscribers || 0;
-  const reqHours = analytics?.requiredWatchHours || 300;
-  const reqSubs = analytics?.requiredSubscribers || 30;
+  const monthlyPosts = analytics?.monthlyPosts ?? 0;
+  const monthlyWatchMinutes = analytics?.monthlyWatchMinutes ?? 0;
+  const reqPosts = analytics?.requiredPosts || 10;
+  const reqWatchMinutes = analytics?.requiredWatchMinutes || 300;
+  const windowDays = analytics?.monetizationWindowDays || 30;
   const isMonetized = Boolean(analytics?.isMonetized);
 
-  const formatWatchHours = (hours: number): string => {
-    if (!hours || hours <= 0) return '0.0 hrs';
-    if (hours < 0.1) {
-      return `${parseFloat(hours.toFixed(4))} hrs`;
-    }
-    return `${hours.toFixed(1)} hrs`;
-  };
-
-  const watchPercent = Math.min(100, Math.round((watchHours / reqHours) * 100));
-  const subsPercent = Math.min(100, Math.round((subs / reqSubs) * 100));
+  const postsPercent = Math.min(100, Math.round((monthlyPosts / Math.max(1, reqPosts)) * 100));
+  const watchPercent = Math.min(100, Math.round((monthlyWatchMinutes / Math.max(1, reqWatchMinutes)) * 100));
 
   return (
     <div className="min-h-screen bg-[#0B0E14] text-slate-100 font-sans pb-24">
       <SeoHead
         title="Creator Studio & Analytics — BenixSpace"
-        description="Monitor channel performance, real watch hours, subscriber growth, and monetization status."
+        description="Monitor channel performance, monthly stories/videos posted, watch minutes, and monetization status."
       />
 
       {/* Top Banner & Header */}
@@ -466,20 +464,20 @@ export const CreatorStudioPage: React.FC = () => {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="p-4 rounded-2xl bg-[#131926] border border-slate-800 shadow-md">
             <div className="flex items-center justify-between text-slate-400 text-xs font-semibold mb-1">
-              <span>Subscribers</span>
-              <Users className="w-4 h-4 text-blue-400" />
+              <span>Posts This Month</span>
+              <Film className="w-4 h-4 text-blue-400" />
             </div>
-            <div className="text-2xl font-black text-white">{subs.toLocaleString()}</div>
-            <p className="text-[11px] text-slate-500 mt-1">Live channel subscribers</p>
+            <div className="text-2xl font-black text-white">{monthlyPosts.toLocaleString()}</div>
+            <p className="text-[11px] text-slate-500 mt-1">Stories + videos in last {windowDays} days</p>
           </div>
 
           <div className="p-4 rounded-2xl bg-[#131926] border border-slate-800 shadow-md">
             <div className="flex items-center justify-between text-slate-400 text-xs font-semibold mb-1">
-              <span>Watch Time</span>
+              <span>Watch Minutes ({windowDays}d)</span>
               <Clock className="w-4 h-4 text-emerald-400" />
             </div>
-            <div className="text-2xl font-black text-emerald-400">{formatWatchHours(watchHours)}</div>
-            <p className="text-[11px] text-slate-500 mt-1">Accumulated watch hours</p>
+            <div className="text-2xl font-black text-emerald-400">{monthlyWatchMinutes.toLocaleString()} <span className="text-xs font-normal text-slate-400">min</span></div>
+            <p className="text-[11px] text-slate-500 mt-1">Watch time on your posted stories & videos</p>
           </div>
 
           <div className="p-4 rounded-2xl bg-[#131926] border border-slate-800 shadow-md">
@@ -511,7 +509,7 @@ export const CreatorStudioPage: React.FC = () => {
                   <span>Creator Partner Program (Ad Revenue Criteria)</span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Reach {reqHours.toLocaleString()} watch hours and {reqSubs.toLocaleString()} subscribers to unlock automatic broadcast ad revenue paid to your central wallet.
+                  Post at least {reqPosts.toLocaleString()} stories/videos in {windowDays} days and earn {reqWatchMinutes.toLocaleString()} watch minutes on those posts to unlock automatic broadcast ad revenue paid to your central wallet.
                 </p>
               </div>
               <div className="px-3 py-1 rounded-xl bg-slate-900 border border-slate-700 text-xs font-bold text-slate-300">
@@ -520,47 +518,47 @@ export const CreatorStudioPage: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-              {/* Watch Hours Progress */}
+              {/* Monthly Posts Progress */}
               <div className="p-4 rounded-2xl bg-[#0B0F18] border border-slate-800 space-y-2">
                 <div className="flex items-center justify-between text-xs font-bold">
                   <span className="text-slate-400 flex items-center gap-1.5">
-                    <Clock className="w-4 h-4 text-blue-400" /> Public Watch Hours
+                    <Film className="w-4 h-4 text-blue-400" /> Stories / Videos Posted ({windowDays}d)
                   </span>
                   <span className="text-white font-mono">
-                    <strong className="text-blue-400">{formatWatchHours(watchHours)}</strong> / {reqHours} hrs
+                    <strong className="text-blue-400">{monthlyPosts}</strong> / {reqPosts} posts
                   </span>
                 </div>
                 <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
                   <div
                     className="h-full bg-gradient-to-r from-blue-500 to-indigo-500 rounded-full transition-all duration-500"
-                    style={{ width: `${watchPercent}%` }}
+                    style={{ width: `${postsPercent}%` }}
                   />
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-slate-500">
-                  <span>{watchPercent}% completed</span>
-                  <span>{Math.max(0, reqHours - watchHours).toFixed(1)} hrs needed</span>
+                  <span>{postsPercent}% completed</span>
+                  <span>{Math.max(0, reqPosts - monthlyPosts)} more posts needed</span>
                 </div>
               </div>
 
-              {/* Subscribers Progress */}
+              {/* Monthly Watch Minutes Progress */}
               <div className="p-4 rounded-2xl bg-[#0B0F18] border border-slate-800 space-y-2">
                 <div className="flex items-center justify-between text-xs font-bold">
                   <span className="text-slate-400 flex items-center gap-1.5">
-                    <Users className="w-4 h-4 text-emerald-400" /> Channel Subscribers
+                    <Clock className="w-4 h-4 text-emerald-400" /> Watch Minutes on Your Posts
                   </span>
                   <span className="text-white font-mono">
-                    <strong className="text-emerald-400">{subs}</strong> / {reqSubs} subs
+                    <strong className="text-emerald-400">{monthlyWatchMinutes.toLocaleString()}</strong> / {reqWatchMinutes} min
                   </span>
                 </div>
                 <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
                   <div
                     className="h-full bg-gradient-to-r from-emerald-500 to-teal-500 rounded-full transition-all duration-500"
-                    style={{ width: `${subsPercent}%` }}
+                    style={{ width: `${watchPercent}%` }}
                   />
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-slate-500">
-                  <span>{subsPercent}% completed</span>
-                  <span>{Math.max(0, reqSubs - subs)} subscribers needed</span>
+                  <span>{watchPercent}% completed</span>
+                  <span>{Math.max(0, Math.round(reqWatchMinutes - monthlyWatchMinutes)).toLocaleString()} min needed</span>
                 </div>
               </div>
             </div>

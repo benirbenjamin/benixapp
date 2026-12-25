@@ -17,8 +17,9 @@ import {
   Settings, Save, Zap, CheckSquare, Search, CheckCircle2, AlertCircle, Building2, User, Mail, Phone,
   MapPin, ShieldCheck, Tv, Radio, Heart, Music, ShoppingBag, Dices, Calculator,
   Database, Send, Upload, Image, HardDrive, DollarSign, Globe, ExternalLink,
-  Layers, RefreshCw, Eye, Sparkles, Check, Film, Plus, Trash2, X, FileText, Users, CreditCard, Edit, Star
+  Layers, RefreshCw, Eye, Sparkles, Check, Film, Plus, Trash2, X, FileText, Users, CreditCard, Edit, Star, Bell
 } from 'lucide-react';
+import { AdminNotificationCenter } from '../../components/admin/AdminNotificationCenter';
 
 const getAdminSmmOrderStatusInfo = (status?: string): { label: string; className: string } => {
   const s = String(status || '').toLowerCase().trim();
@@ -730,8 +731,9 @@ export const AdminSettingsPage: React.FC = () => {
     market_auto_approve: true,
     // Stories & Creator Studio
     story_lifespan_hours: 24,
-    creator_watch_hours_goal: 300,
-    creator_subscribers_goal: 30
+    creator_posts_goal: 10,
+    creator_watch_minutes_goal: 300,
+    monetization_window_days: 30
   });
 
   const [saving, setSaving] = useState(false);
@@ -817,7 +819,7 @@ export const AdminSettingsPage: React.FC = () => {
   const urlTab = String(searchParams.get('tab') || '').toLowerCase();
 
   useEffect(() => {
-    if (urlTab && ['branding', 'contacts', 'adsense', 'smm', 'drive', 'pawapay', 'flutterwave', 'email', 'modules', 'database', 'submissions', 'platform'].includes(urlTab)) {
+    if (urlTab && ['branding', 'contacts', 'adsense', 'smm', 'drive', 'pawapay', 'flutterwave', 'email', 'modules', 'database', 'submissions', 'platform', 'notifications'].includes(urlTab)) {
       setActiveTab(urlTab as any);
       const features = tabFeatureMap[urlTab];
       if (features?.length) markSeen(features).catch(() => {});
@@ -898,8 +900,9 @@ export const AdminSettingsPage: React.FC = () => {
         if (data?.settings) {
           setModules((m) => ({
             ...m,
-            creator_watch_hours_goal: data.settings.minWatchHours !== undefined ? Number(data.settings.minWatchHours) : m.creator_watch_hours_goal,
-            creator_subscribers_goal: data.settings.minSubscribers !== undefined ? Number(data.settings.minSubscribers) : m.creator_subscribers_goal
+            creator_posts_goal: data.settings.minPosts !== undefined ? Number(data.settings.minPosts) : m.creator_posts_goal,
+            creator_watch_minutes_goal: data.settings.minWatchMinutes !== undefined ? Number(data.settings.minWatchMinutes) : m.creator_watch_minutes_goal,
+            monetization_window_days: data.settings.windowDays !== undefined ? Number(data.settings.windowDays) : m.monetization_window_days
           }));
         }
       })
@@ -938,8 +941,9 @@ export const AdminSettingsPage: React.FC = () => {
         if (data?.settings) {
           setModules((m) => ({
             ...m,
-            creator_watch_hours_goal: data.settings.minWatchHours !== undefined ? Number(data.settings.minWatchHours) : m.creator_watch_hours_goal,
-            creator_subscribers_goal: data.settings.minSubscribers !== undefined ? Number(data.settings.minSubscribers) : m.creator_subscribers_goal
+            creator_posts_goal: data.settings.minPosts !== undefined ? Number(data.settings.minPosts) : m.creator_posts_goal,
+            creator_watch_minutes_goal: data.settings.minWatchMinutes !== undefined ? Number(data.settings.minWatchMinutes) : m.creator_watch_minutes_goal,
+            monetization_window_days: data.settings.windowDays !== undefined ? Number(data.settings.windowDays) : m.monetization_window_days
           }));
         }
       })
@@ -1203,6 +1207,7 @@ export const AdminSettingsPage: React.FC = () => {
   };
 
   const tabs = [
+    { key: 'notifications', label: 'Notification Center', icon: Bell },
     { key: 'branding', label: 'Logo & Branding', icon: Image },
     { key: 'contacts', label: 'Contacts & Dynamic Footer', icon: Phone },
     { key: 'submissions', label: 'Blog Submissions & Rewards', icon: FileText },
@@ -1302,6 +1307,11 @@ export const AdminSettingsPage: React.FC = () => {
         </div>
 
         <form onSubmit={handleSaveAll} className="space-y-6">
+
+          {/* TAB: NOTIFICATION CENTER */}
+          {activeTab === 'notifications' && (
+            <AdminNotificationCenter />
+          )}
 
           {/* TAB 1: LOGO & BRANDING ASSETS */}
           {activeTab === 'branding' && (
@@ -4182,20 +4192,29 @@ export const AdminSettingsPage: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="text-slate-400 block mb-1">Creator Watch Hours Goal</label>
+                      <label className="text-slate-400 block mb-1">Monthly Posts Goal (Stories + Videos)</label>
                       <input
                         type="number"
-                        value={modules.creator_watch_hours_goal}
-                        onChange={(e) => setModules({ ...modules, creator_watch_hours_goal: Number(e.target.value) || 300 })}
+                        value={modules.creator_posts_goal ?? 10}
+                        onChange={(e) => setModules({ ...modules, creator_posts_goal: Number(e.target.value) || 10 })}
                         className="w-full px-3 py-2 rounded-xl bg-[#1A2234] border border-slate-800 text-white font-bold"
                       />
                     </div>
                     <div>
-                      <label className="text-slate-400 block mb-1">Creator Subscribers Goal</label>
+                      <label className="text-slate-400 block mb-1">Monthly Watch Minutes Goal (on those posts)</label>
                       <input
                         type="number"
-                        value={modules.creator_subscribers_goal}
-                        onChange={(e) => setModules({ ...modules, creator_subscribers_goal: Number(e.target.value) || 30 })}
+                        value={modules.creator_watch_minutes_goal ?? 300}
+                        onChange={(e) => setModules({ ...modules, creator_watch_minutes_goal: Number(e.target.value) || 300 })}
+                        className="w-full px-3 py-2 rounded-xl bg-[#1A2234] border border-slate-800 text-white font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-slate-400 block mb-1">Monetization Window (days)</label>
+                      <input
+                        type="number"
+                        value={modules.monetization_window_days ?? 30}
+                        onChange={(e) => setModules({ ...modules, monetization_window_days: Number(e.target.value) || 30 })}
                         className="w-full px-3 py-2 rounded-xl bg-[#1A2234] border border-slate-800 text-white font-bold"
                       />
                     </div>
